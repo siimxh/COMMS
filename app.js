@@ -6258,6 +6258,30 @@ function dueCallbackNotifications() {
     !callbackMarkCovers(cb, 'dismissedAt'));
 }
 
+/* Task scadute (Simone, 20/11): come i richiami. All'ora in cui la task scade compare una
+ * notifica nella stessa pila, che non se ne va da sola: si chiude solo con la X
+ * (t.dismissedAt). Ora della scadenza: dueDate + dueTime; senza ora la task scade quando
+ * diventa rossa nelle Task, cioè dalla mezzanotte del giorno dopo. Clic = Dashboard (la
+ * notifica resta). Spuntata "Fatto" = sparisce. Notifica di sistema una volta (t.notifiedAt). */
+function taskDueMs(t) {
+  if (!t.dueDate) return NaN;
+  if (t.dueTime) return new Date(t.dueDate + 'T' + t.dueTime).getTime();
+  const d = new Date(t.dueDate + 'T00:00'); d.setDate(d.getDate() + 1);
+  return d.getTime();
+}
+function taskMarkCovers(t, field) {
+  return !!t[field] && new Date(t[field]).getTime() >= taskDueMs(t);
+}
+function dueTaskNotifications() {
+  const now = Date.now();
+  return (db.tasks || [])
+    .filter(t => !t.doneAt && taskDueMs(t) <= now && !taskMarkCovers(t, 'dismissedAt'))
+    .sort((a, b) => taskDueMs(a) - taskDueMs(b));
+}
+function taskNotifySub(t) {
+  return 'scaduta ' + relDayLabel(t.dueDate) + (t.dueTime ? ' · ' + t.dueTime : '');
+}
+
 function callbackNotifyRoot() {
   let root = document.getElementById('cbNotifyStack');
   if (!root) {
@@ -6275,6 +6299,7 @@ function callbackNotifyRoot() {
 function refreshCallbackNotifications() {
   if (!callbackNotifyTimer || !db) return;
   const due = dueCallbackNotifications();
+  const dueTasks = dueTaskNotifications();
   const root = callbackNotifyRoot();
   const html = due.map(cb => `
     <div class="cb-notify" data-cb-notify-card="${cb.id}" role="group" aria-label="Richiamo">
@@ -6286,9 +6311,35 @@ function refreshCallbackNotifications() {
         </span>
       </button>
       <button type="button" class="cb-notify-close" data-cb-notify-close="${cb.id}" aria-label="Chiudi la notifica" title="Chiudi">×</button>
+    </div>`).join('') + dueTasks.map(t => `
+    <div class="cb-notify" data-task-notify-card="${t.id}" role="group" aria-label="Task scaduta">
+      <button type="button" class="cb-notify-open" data-task-notify="${t.id}" title="Apri la Dashboard">
+        <span class="cb-notify-ico" aria-hidden="true">${taskIconSvg('check')}</span>
+        <span class="cb-notify-main">
+          <span class="cb-notify-title">Task: <strong>${escapeHtml(t.text || '')}</strong></span>
+          <span class="cb-notify-sub">${escapeHtml(taskNotifySub(t))}</span>
+        </span>
+      </button>
+      <button type="button" class="cb-notify-close" data-task-notify-close="${t.id}" aria-label="Chiudi la notifica" title="Chiudi">×</button>
     </div>`).join('');
   if (root.dataset.html !== html) { root.innerHTML = html; root.dataset.html = html; }
   showSystemCallbackNotifications(due);
+  showSystemTaskNotifications(dueTasks);
+}
+
+function showSystemTaskNotifications(dueTasks) {
+  if (typeof window.Notification === 'undefined' || Notification.permission !== 'granted') return;
+  let changed = false;
+  dueTasks.forEach(t => {
+    if (taskMarkCovers(t, 'notifiedAt')) return;
+    t.notifiedAt = new Date().toISOString();
+    changed = true;
+    try {
+      const n = new Notification('Task: ' + (t.text || ''), { body: taskNotifySub(t), tag: 'task-' + t.id });
+      n.onclick = () => { try { window.focus(); } catch (e) {} n.close(); };
+    } catch (e) { /* resta quella nella pagina */ }
+  });
+  if (changed) { Storage.save(db); CloudSync.schedule(); }
 }
 
 function showSystemCallbackNotifications(due) {
@@ -6319,6 +6370,19 @@ function openCallbackFromNotification(cbId) {
 }
 
 function onCallbackNotifyClick(e) {
+  const tClose = e.target.closest('[data-task-notify-close]');
+  if (tClose) {
+    e.stopPropagation();
+    const t = (db.tasks || []).find(x => x.id === tClose.dataset.taskNotifyClose);
+    if (t) { t.dismissedAt = new Date().toISOString(); persist(); }
+    return;
+  }
+  if (e.target.closest('[data-task-notify-card]')) {
+    // Apre la Dashboard (dove c'è "Fatto"); la notifica resta finché non si preme la X.
+    if (modalRoot.innerHTML) closeModal();
+    if (location.hash !== '#/dashboard') location.hash = '#/dashboard';
+    return;
+  }
   const close = e.target.closest('[data-cb-notify-close]');
   if (close) {
     e.stopPropagation();
@@ -6354,7 +6418,7 @@ function accountNotifyHtml() {
     <div class="account-notify">
       <div>
         <div class="account-notify-title">🔔 Notifiche di sistema</div>
-        <div class="text-dim account-notify-sub">Avvisano all'ora dei Da richiamare anche se stai guardando un'altra finestra. Solo con il tool aperto in una scheda.</div>
+        <div class="text-dim account-notify-sub">Avvisano all'ora dei Da richiamare e delle task scadute anche se stai guardando un'altra finestra. Solo con il tool aperto in una scheda.</div>
       </div>
       <div class="account-notify-state" id="accountNotifyState">${systemNotifyStateHtml()}</div>
     </div>`;
