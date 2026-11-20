@@ -155,7 +155,7 @@ Cerca per nome funzione (`grep -n "function nome"`), i numeri di riga cambiano.
 - Round Recupero: non ha un esito di conferma, quindi lì la checklist si salva solo con "Appuntamento fissato" (`openRecoveryAppointmentModal`).
 - Senza sessione aperta, le richiamate finiscono nella sessione automatica del giorno "Richiami" (`CALLBACK_AUTO_PIPELINE_ID`).
 - Notifica all'ora del richiamo, su ogni pagina: `startCallbackNotifications` (timer ogni 20 s, avviato a fine `startForUser`, uno solo), `refreshCallbackNotifications` (anche da `persist` e `renderRoute`), clic → `openCallbackFromNotification`, X → `cb.dismissedAt`. Notifica di sistema solo se il permesso è dato da 👤 Account (`cb.notifiedAt`). Funziona solo con il tool aperto.
-- Task scadute (Simone, 20/11): stessa pila e stesso timer. All'ora di scadenza (`dueDate` + `dueTime`; senza ora dalla mezzanotte del giorno dopo, quando diventa rossa) compare una notifica che non se ne va da sola: si chiude solo con la X (`t.dismissedAt`) o con "Fatto". Clic = Dashboard. `dueTaskNotifications`, `taskDueMs`; di sistema una volta (`t.notifiedAt`).
+- Task scadute (Simone, 20/11): stessa pila e stesso timer. Dal minuto dopo la scadenza (`dueDate` + `dueTime`: 14:00 → 14:01; senza ora dalla mezzanotte del giorno dopo, quando diventa rossa) compare una notifica che non se ne va da sola: si chiude solo con la X (`t.dismissedAt`) o con "Fatto". Clic = Dashboard. `dueTaskNotifications`, `taskDueMs`; di sistema una volta (`t.notifiedAt`).
 
 **Round Conferme**
 - Richiama gli appuntamenti Setter del giorno lavorativo dopo (il venerdì quelli del lunedì): `getConfirmTargetDateKeys`, `getPendingConfirmAppointments`.

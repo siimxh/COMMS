@@ -6260,12 +6260,13 @@ function dueCallbackNotifications() {
 
 /* Task scadute (Simone, 20/11): come i richiami. All'ora in cui la task scade compare una
  * notifica nella stessa pila, che non se ne va da sola: si chiude solo con la X
- * (t.dismissedAt). Ora della scadenza: dueDate + dueTime; senza ora la task scade quando
+ * (t.dismissedAt). Compare dal minuto dopo dueDate + dueTime (14:00 → 14:01); senza ora la task scade quando
  * diventa rossa nelle Task, cioè dalla mezzanotte del giorno dopo. Clic = Dashboard (la
  * notifica resta). Spuntata "Fatto" = sparisce. Notifica di sistema una volta (t.notifiedAt). */
 function taskDueMs(t) {
   if (!t.dueDate) return NaN;
-  if (t.dueTime) return new Date(t.dueDate + 'T' + t.dueTime).getTime();
+  // Simone, 20/11: compare dal minuto DOPO la scadenza (task delle 14:00 → 14:01).
+  if (t.dueTime) return new Date(t.dueDate + 'T' + t.dueTime).getTime() + 60000;
   const d = new Date(t.dueDate + 'T00:00'); d.setDate(d.getDate() + 1);
   return d.getTime();
 }
