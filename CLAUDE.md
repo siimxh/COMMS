@@ -150,7 +150,7 @@ Cerca per nome funzione (`grep -n "function nome"`), i numeri di riga cambiano.
 
 **Da richiamare (callback)**
 - Esito "Da richiamare" → `openCallbackModal`. Lista: filtro "Da richiamare" in Setting → Appuntamenti (`pendingCallbacksSorted`, `renderCallbackListRow`); gli scaduti stanno anche nelle Task della Dashboard. Modifica `openEditCallbackModal`, cestino `removeCallback`.
-- Richiamata: `startCallbackCall`, `renderCallbackCallScreen`, `logCallbackCall`, `appendCallbackCallToSession`.
+- Richiamata: `startCallbackCall`, `renderCallbackCallScreen`, `logCallbackCall`, `appendCallbackCallToSession`. Tre squilli su "senza risposta" (`CALLBACK_MAX_CALL_ATTEMPTS = 3`, Simone 30/11; prima 2).
 - Checklist nella richiamata con l'esito "conferma appuntamento": stessa regola della sessione (almeno una voce, unione). `saveCallbackConfirmChecklist`: se un solo appuntamento candidato ha lo stesso telefono (`sureConfirmApptForPhone`) salva subito, altrimenti "Quale appuntamento?" con la ricerca già sul nome. Se la chiamata è finita nella sessione aperta, "Annulla ultimo esito" la toglie, rimette la checklist e riporta il richiamo tra i Da richiamare (`undoState.callback`). Senza sessione aperta non c'è il tasto (come per ogni richiamata).
 - Round Recupero: non ha un esito di conferma, quindi lì la checklist si salva solo con "Appuntamento fissato" (`openRecoveryAppointmentModal`).
 - Senza sessione aperta, le richiamate finiscono nella sessione automatica del giorno "Richiami" (`CALLBACK_AUTO_PIPELINE_ID`).

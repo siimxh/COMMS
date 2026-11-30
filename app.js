@@ -5770,9 +5770,9 @@ function endSessionAction() {
 const CALLBACK_AUTO_PIPELINE_ID = 'richiami-auto';
 const CALLBACK_AUTO_PIPELINE_NAME = 'Richiami';
 
-// "Doppio squillo, non triplo" per le chiamate di richiamo, richiesto esplicitamente
-// dall'utente — a differenza di MAX_CALL_ATTEMPTS (3) usato nelle sessioni normali.
-const CALLBACK_MAX_CALL_ATTEMPTS = 2;
+// Tentativi per le chiamate di richiamo: prima "doppio squillo"; dal 30/11 tre squilli
+// per tutti i richiami (Simone), come MAX_CALL_ATTEMPTS (3) delle sessioni normali.
+const CALLBACK_MAX_CALL_ATTEMPTS = 3;
 
 /**
  * Aggiunge una chiamata di richiamo alla sessione "giusta" ai fini delle statistiche:
