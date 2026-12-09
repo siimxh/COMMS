@@ -217,6 +217,8 @@ function countSessionLeads(s, allSessions) {
   let n = 0;
   s.calls.forEach(c => {
     if (c.isSecondAttempt) return;
+    // Lead vecchio (Simone, 09/12): riprende un lead già contato oggi, non è un lead nuovo.
+    if (c.isOldLead) { if (c.groupId) seen.add(c.groupId); return; }
     if (c.groupId) {
       if (seen.has(c.groupId)) return;
       seen.add(c.groupId);

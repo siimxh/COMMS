@@ -5268,6 +5268,8 @@ function renderSessioneAttiva() {
 
           <div class="session-breakdown">${breakdownHtml}</div>
 
+          ${renderLeadModeToggle(s)}
+
           <div class="outcome-grid">${buttonsHtml}</div>
 
           ${renderSessionApptList(s)}
@@ -5281,6 +5283,12 @@ function renderSessioneAttiva() {
   appRoot.querySelectorAll('[data-outcome-id]').forEach(btn => {
     btn.addEventListener('click', () => { if (!db.activeSession.pausedAt) logCallAction(btn.dataset.outcomeId); });
   });
+  appRoot.querySelectorAll('[data-lead-mode]').forEach(btn => btn.addEventListener('click', () => {
+    if (!db.activeSession || db.activeSession.retryCallsPending) return;
+    db.activeSession.leadMode = btn.dataset.leadMode;
+    persist();
+    renderSessioneAttiva();
+  }));
   document.getElementById('btnSkip').addEventListener('click', () => { if (!db.activeSession.pausedAt) skipLeadAction(); });
   const undoBtn = document.getElementById('btnUndoLastCall');
   if (undoBtn) undoBtn.addEventListener('click', undoLastCallAction);
@@ -5409,6 +5417,51 @@ const CALLBACK_OUTCOME_LABEL = 'Da richiamare';
 // di nuovo, basta aggiornare questo numero: tutto il resto del flusso si adatta da solo.
 const MAX_CALL_ATTEMPTS = 3;
 
+/* Lead nuovo / Lead vecchio (Simone, 09/12). Col nuovo gestionale un lead che non risponde
+ * 3 volte torna in lista dopo 2 ore. Nella sessione il selettore sopra gli esiti dice se il
+ * lead che stai chiamando è nuovo (default) o uno già chiamato oggi.
+ * - Nuovo: groupId nuovo = un lead in più (come sempre).
+ * - Vecchio: la chiamata riprende un lead di OGGI rimasto senza risposta (tutte le sue
+ *   chiamate senza risposta, sessioni normali): stesso groupId, quindi le chiamate salgono
+ *   ma i lead contattati no, e l'esito del lead diventa quello nuovo (regola "ultimo
+ *   esito"). Prima i lead della sessione aperta, poi quelli delle altre sessioni di oggi,
+ *   dal più vecchio. Nessun lead senza risposta oggi: conta come lead nuovo (con avviso).
+ * - Finito un lead (niente altro tentativo in attesa) il selettore torna su Nuovo. */
+function pickOldLeadGroupId(s) {
+  const todayKey = dateInputValue(new Date());
+  const sessions = [s].concat((db.sessions || []).filter(o => o !== s && o.id !== s.id));
+  const groups = new Map(); // groupId -> { calls, sessIdx }
+  sessions.forEach((sess, idx) => (sess.calls || []).forEach(c => {
+    if (!c.groupId || dateInputValue(new Date(c.timestamp)) !== todayKey) return;
+    const g = groups.get(c.groupId) || { calls: [], sessIdx: idx };
+    g.calls.push(c); g.sessIdx = Math.min(g.sessIdx, idx);
+    groups.set(c.groupId, g);
+  }));
+  const cands = [];
+  groups.forEach((g, id) => {
+    if (g.calls.every(c => c.isNoAnswer && callTypeOf(c) === 'normale')) {
+      const last = Math.max(...g.calls.map(c => new Date(c.timestamp).getTime()));
+      cands.push({ id, sessIdx: g.sessIdx === 0 ? 0 : 1, last });
+    }
+  });
+  cands.sort((a, b) => a.sessIdx - b.sessIdx || a.last - b.last);
+  return cands.length ? cands[0].id : null;
+}
+
+function renderLeadModeToggle(s) {
+  const locked = !!s.retryCallsPending; // tentativo sullo stesso lead: non si cambia
+  const old = s.leadMode === 'vecchio';
+  return `
+    <div class="lead-mode-row">
+      <span class="lead-mode-label">Chi stai chiamando?</span>
+      <div class="choice lead-mode" role="group" aria-label="Lead nuovo o vecchio">
+        <button type="button" data-lead-mode="nuovo" class="${old ? '' : 'sel'}" aria-pressed="${!old}" ${locked ? 'disabled' : ''}>Lead nuovo</button>
+        <button type="button" data-lead-mode="vecchio" class="${old ? 'sel' : ''}" aria-pressed="${old}" ${locked ? 'disabled' : ''}>Lead vecchio</button>
+      </div>
+      <span class="lead-mode-hint text-dim">${old ? 'Già chiamato oggi: sale solo il numero di chiamate.' : 'Sale anche il numero di lead contattati.'}</span>
+    </div>`;
+}
+
 function logCallAction(outcomeId) {
   const s = db.activeSession;
   const pipeline = db.pipelines.find(p => p.id === s.pipelineId);
@@ -5424,6 +5477,7 @@ function logCallAction(outcomeId) {
     retryCallsPending: s.retryCallsPending,
     callAttemptsOnLead: s.callAttemptsOnLead,
     currentLeadGroupId: s.currentLeadGroupId,
+    leadMode: s.leadMode || 'nuovo',
     // Spunte della checklist prima di questo esito: "Annulla ultimo esito" le rimette.
     checklist: Object.assign({}, s.checklist || {})
   };
@@ -5433,7 +5487,13 @@ function logCallAction(outcomeId) {
   // richiamo immediato (isRetryAttempt) riusa quello del lead corrente. Serve anche per
   // collegare correttamente, più avanti nel tempo, l'eventuale chiamata di richiamo fatta
   // da un lead "Da richiamare" (vedi logCallbackCall/appendCallbackCallToSession).
-  if (!isRetryAttempt) s.currentLeadGroupId = uid('lead');
+  let isOldLead = false;
+  if (!isRetryAttempt) {
+    const oldId = s.leadMode === 'vecchio' ? pickOldLeadGroupId(s) : null;
+    if (s.leadMode === 'vecchio' && !oldId) { s.leadMode = 'nuovo'; showToast('Nessun lead senza risposta oggi da riprendere: contato come lead nuovo.'); }
+    isOldLead = !!oldId;
+    s.currentLeadGroupId = oldId || uid('lead');
+  }
 
   const callRecord = {
     id: uid('call'),
@@ -5446,6 +5506,7 @@ function logCallAction(outcomeId) {
     groupId: s.currentLeadGroupId,
     undoState
   };
+  if (isOldLead) callRecord.isOldLead = true;
   s.calls.push(callRecord);
 
   // Quanti tentativi abbiamo già fatto su questo lead in questo giro (1 = solo la chiamata
@@ -5457,7 +5518,7 @@ function logCallAction(outcomeId) {
   // lead, finché non si raggiunge MAX_CALL_ATTEMPTS tentativi totali su quel lead.
   const canRetry = !!outcome.isNoAnswer && attemptsSoFar < MAX_CALL_ATTEMPTS;
   s.retryCallsPending = canRetry;
-  if (!canRetry) s.callAttemptsOnLead = 0;
+  if (!canRetry) { s.callAttemptsOnLead = 0; s.leadMode = 'nuovo'; }
 
   // Checklist (5.4.3): con "Appuntamento Fissato" resta finché la modale non viene
   // salvata (se la annulli resta com'era); con qualsiasi altro esito si azzera per il
@@ -6530,6 +6591,7 @@ function undoLastCallAction() {
     s.retryCallsPending = call.undoState.retryCallsPending;
     s.callAttemptsOnLead = call.undoState.callAttemptsOnLead;
     s.currentLeadGroupId = call.undoState.currentLeadGroupId;
+    if (call.undoState.leadMode) s.leadMode = call.undoState.leadMode;
     if (call.undoState.checklist) s.checklist = Object.assign({}, call.undoState.checklist);
     // Checklist salvata con "conferma appuntamento": l'appuntamento torna com'era.
     if (call.undoState.apptChecklist) restoreApptChecklist(call.undoState.apptChecklist);

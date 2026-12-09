@@ -2701,3 +2701,10 @@ body { overflow-wrap: break-word; }
 .hheat-legend { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 12px; font-size: 0.78rem; color: var(--neutral-600); }
 .hheat-legend i { width: 140px; height: 10px; border-radius: 999px; background: linear-gradient(90deg, color-mix(in srgb, var(--accent-500) 18%, transparent), var(--accent-500)); }
 .hheat-legend-note { margin-left: auto; }
+
+/* Lead nuovo / Lead vecchio in sessione (09/12) */
+.lead-mode-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; margin: 12px 0; }
+.lead-mode-label { font-weight: 600; font-size: 0.875rem; }
+.lead-mode-hint { font-size: 0.8125rem; }
+.lead-mode button[disabled] { opacity: .55; cursor: not-allowed; }
+.lead-mode.choice { margin-bottom: 0; }

@@ -141,6 +141,7 @@ Cerca per nome funzione (`grep -n "function nome"`), i numeri di riga cambiano.
 
 **Sessioni di chiamata (Setter)**
 - Nuova sessione: `openNewSessionModal` → `startSessionAction` → `beginPipelineSession` / `createPipelineSession`.
+- Lead nuovo / Lead vecchio (Simone, 09/12): selettore tra le statistiche della sessione e gli esiti (`renderLeadModeToggle`, `s.leadMode`, default Nuovo, torna Nuovo finito il lead, bloccato durante i tentativi). Vecchio = la chiamata riprende un lead di oggi rimasto senza risposta (`pickOldLeadGroupId`: stesso `groupId`, `call.isOldLead`): sale il numero di chiamate, non i lead contattati. Nessun candidato = lead nuovo con avviso.
 - Schermata sessione: `renderSessioneAttiva`, `logCallAction` (registra un esito), `skipLeadAction`, `endSessionAction`, `toggleSessionPause`, `undoLastCallAction` (tasto "Annulla ultimo esito"; rimette anche le spunte della checklist).
 - A sinistra solo i Da richiamare di oggi (`todayPendingCallbacks`); a destra la checklist (`renderLiveChecklistPanel`, `wireLiveChecklist`): stato in corso su `db.activeSession.checklist`, `cb.inCallChecklist`, `entry.inCallChecklist` (richiamata e Round Recupero hanno la stessa checklist).
 - Appuntamento fissato in sessione: `openAppointmentSetModal({ checklist, onSaved })` salva `apt.checklist` + `apt.checklistPct`; lista sotto gli esiti `renderSessionApptList` (con le voci prese "N/8" e il ⋯ = `openApptChecklistModal`).
@@ -257,6 +258,7 @@ Prima di cambiarne una, chiedi a Simone.
 - "Da richiamare" richiamato lo stesso giorno = stesso lead. Un altro giorno = lead nuovo.
 - Le conferme dello stesso appuntamento lo stesso giorno = un lead; un altro giorno = lead nuovo (`ensureConfirmGroupId`).
 - Contatori di sessione: `countSessionLeads`.
+- Lead vecchio (Simone, 09/12): una chiamata segnata "Lead vecchio" non è un lead nuovo; prende il `groupId` di un lead di oggi senza risposta (prima la sessione aperta, poi le altre, dal più vecchio), il cui esito diventa quello nuovo.
 - Un solo "Non risp" per sessione (richiesta di Hamza, scelta di Simone 19/10): i "Non risposto" di Round Conferme, Round Recupero e follow-up Venditore finiti in una sessione normale si contano sotto l'esito senza risposta della sua pipeline (`callOutcomeLabelIn` in utils.js, vale anche per le sessioni già salvate; le chiamate nuove lo prendono già, `roundCallAsSessionOutcome`). Stessa cosa per "Appuntamento fissato" di Round Recupero e follow-up: va nell'esito della pipeline che si chiama "Appuntamento fissato" (maiuscole e spazi a parte; mai in un altro esito di conversione come "conferma appuntamento"; se la pipeline non ce l'ha resta com'è). In Stats, nel report e nel dettaglio sessione anche le chiamate dei round nelle sessioni automatiche vanno sotto "Non risp" / "Appuntamento Fissato": con più pipeline che li chiamano in modo diverso vince l'etichetta più usata (`statsRoundCallLabels`). Stessa etichetta anche nel dettaglio di una sessione automatica (Simone, 19/10: `sessionOutcomeCountsByLead` → `autoSessionCallLabel`).
 - Chiamate all'ora: tempo di sessione **senza le pause**.
 
