@@ -6283,6 +6283,30 @@ function taskNotifySub(t) {
   return 'scaduta ' + relDayLabel(t.dueDate) + (t.dueTime ? ' · ' + t.dueTime : '');
 }
 
+/* Link 15 minuti prima (Simone, 09/12): le conferme del mattino le fa il setter per
+ * messaggio e 15 minuti prima dell'appuntamento deve mandare al lead il link della call
+ * con il consulente. Da scheduledAt - 15 min compare una notifica che non se ne va da sola:
+ * sparisce con "Ho mandato il link" (apt.linkSentAt) o con la X (apt.linkNotifyDismissedAt).
+ * Solo appuntamenti Setter di OGGI ancora in piedi (da confermare o confermati 24h: non
+ * presentati, no show, annullati o spostati). Di sistema una volta (apt.linkNotifiedAt).
+ * I segni valgono per l'ora fissata attuale: se l'ora cambia, la notifica torna. */
+const LINK_NOTIFY_BEFORE_MS = 15 * 60000;
+function linkNotifyFromMs(a) { return new Date(a.scheduledAt).getTime() - LINK_NOTIFY_BEFORE_MS; }
+function linkMarkCovers(a, field) {
+  return !!a[field] && new Date(a[field]).getTime() >= linkNotifyFromMs(a);
+}
+function dueLinkNotifications() {
+  const now = Date.now();
+  const todayKey = dateInputValue(new Date());
+  return (db.appointments || [])
+    .filter(a => a.role === 'setter' && a.scheduledAt &&
+      (a.presentedStatus === 'no' || a.presentedStatus === 'confirmed24h' || !a.presentedStatus) &&
+      String(a.scheduledAt).slice(0, 10) === todayKey &&
+      linkNotifyFromMs(a) <= now &&
+      !linkMarkCovers(a, 'linkSentAt') && !linkMarkCovers(a, 'linkNotifyDismissedAt'))
+    .sort((x, y) => String(x.scheduledAt).localeCompare(String(y.scheduledAt)));
+}
+
 function callbackNotifyRoot() {
   let root = document.getElementById('cbNotifyStack');
   if (!root) {
@@ -6301,6 +6325,7 @@ function refreshCallbackNotifications() {
   if (!callbackNotifyTimer || !db) return;
   const due = dueCallbackNotifications();
   const dueTasks = dueTaskNotifications();
+  const dueLinks = dueLinkNotifications();
   const root = callbackNotifyRoot();
   const html = due.map(cb => `
     <div class="cb-notify" data-cb-notify-card="${cb.id}" role="group" aria-label="Richiamo">
@@ -6312,6 +6337,15 @@ function refreshCallbackNotifications() {
         </span>
       </button>
       <button type="button" class="cb-notify-close" data-cb-notify-close="${cb.id}" aria-label="Chiudi la notifica" title="Chiudi">×</button>
+    </div>`).join('') + dueLinks.map(a => `
+    <div class="cb-notify cb-notify-link" data-link-notify-card="${a.id}" role="group" aria-label="Manda il link">
+      <span class="cb-notify-ico" aria-hidden="true">${taskIconSvg('message')}</span>
+      <span class="cb-notify-main">
+        <span class="cb-notify-title">Manda il link a <strong>${escapeHtml(a.clientName || '(senza nome)')}</strong></span>
+        <span class="cb-notify-sub">appuntamento alle ${fmtTime(a.scheduledAt)}${a.phone ? ' · <span class="nowrap">' + escapeHtml(a.phone) + '</span>' : ''}</span>
+        <button type="button" class="btn-ghost btn-sm cb-notify-action" data-link-sent="${a.id}">Ho mandato il link</button>
+      </span>
+      <button type="button" class="cb-notify-close" data-link-notify-close="${a.id}" aria-label="Chiudi la notifica" title="Chiudi">×</button>
     </div>`).join('') + dueTasks.map(t => `
     <div class="cb-notify" data-task-notify-card="${t.id}" role="group" aria-label="Task scaduta">
       <button type="button" class="cb-notify-open" data-task-notify="${t.id}" title="Apri la Dashboard">
@@ -6326,6 +6360,22 @@ function refreshCallbackNotifications() {
   if (root.dataset.html !== html) { root.innerHTML = html; root.dataset.html = html; }
   showSystemCallbackNotifications(due);
   showSystemTaskNotifications(dueTasks);
+  showSystemLinkNotifications(dueLinks);
+}
+
+function showSystemLinkNotifications(dueLinks) {
+  if (typeof window.Notification === 'undefined' || Notification.permission !== 'granted') return;
+  let changed = false;
+  dueLinks.forEach(a => {
+    if (linkMarkCovers(a, 'linkNotifiedAt')) return;
+    a.linkNotifiedAt = new Date().toISOString();
+    changed = true;
+    try {
+      const n = new Notification('Manda il link a ' + (a.clientName || '(senza nome)'), { body: 'appuntamento alle ' + fmtTime(a.scheduledAt), tag: 'link-' + a.id });
+      n.onclick = () => { try { window.focus(); } catch (e) {} n.close(); };
+    } catch (e) { /* resta quella nella pagina */ }
+  });
+  if (changed) { Storage.save(db); CloudSync.schedule(); }
 }
 
 function showSystemTaskNotifications(dueTasks) {
@@ -6371,6 +6421,20 @@ function openCallbackFromNotification(cbId) {
 }
 
 function onCallbackNotifyClick(e) {
+  const lSent = e.target.closest('[data-link-sent]');
+  const lClose = e.target.closest('[data-link-notify-close]');
+  if (lSent || lClose) {
+    e.stopPropagation();
+    const id = lSent ? lSent.dataset.linkSent : lClose.dataset.linkNotifyClose;
+    const a = (db.appointments || []).find(x => x.id === id);
+    if (a) {
+      a[lSent ? 'linkSentAt' : 'linkNotifyDismissedAt'] = new Date().toISOString();
+      persist();
+      if (lSent) showToast('Link mandato a ' + (a.clientName || '(senza nome)') + '.');
+    }
+    return;
+  }
+  if (e.target.closest('[data-link-notify-card]')) return; // si toglie solo con il tasto o la X
   const tClose = e.target.closest('[data-task-notify-close]');
   if (tClose) {
     e.stopPropagation();
@@ -6419,7 +6483,7 @@ function accountNotifyHtml() {
     <div class="account-notify">
       <div>
         <div class="account-notify-title">🔔 Notifiche di sistema</div>
-        <div class="text-dim account-notify-sub">Avvisano all'ora dei Da richiamare e delle task scadute anche se stai guardando un'altra finestra. Solo con il tool aperto in una scheda.</div>
+        <div class="text-dim account-notify-sub">Avvisano all'ora dei Da richiamare, delle task scadute e del link da mandare 15 minuti prima degli appuntamenti, anche se stai guardando un'altra finestra. Solo con il tool aperto in una scheda.</div>
       </div>
       <div class="account-notify-state" id="accountNotifyState">${systemNotifyStateHtml()}</div>
     </div>`;

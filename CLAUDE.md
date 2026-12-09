@@ -155,6 +155,7 @@ Cerca per nome funzione (`grep -n "function nome"`), i numeri di riga cambiano.
 - Round Recupero: non ha un esito di conferma, quindi lì la checklist si salva solo con "Appuntamento fissato" (`openRecoveryAppointmentModal`).
 - Senza sessione aperta, le richiamate finiscono nella sessione automatica del giorno "Richiami" (`CALLBACK_AUTO_PIPELINE_ID`).
 - Notifica all'ora del richiamo, su ogni pagina: `startCallbackNotifications` (timer ogni 20 s, avviato a fine `startForUser`, uno solo), `refreshCallbackNotifications` (anche da `persist` e `renderRoute`), clic → `openCallbackFromNotification`, X → `cb.dismissedAt`. Notifica di sistema solo se il permesso è dato da 👤 Account (`cb.notifiedAt`). Funziona solo con il tool aperto.
+- Link 15 minuti prima (Simone, 09/12): appuntamenti Setter di oggi da confermare o confermati 24h; da `scheduledAt` − 15 min notifica "Manda il link a …" con il tasto "Ho mandato il link" (`apt.linkSentAt`) e la X (`apt.linkNotifyDismissedAt`), non se ne va da sola. `dueLinkNotifications`; di sistema una volta (`apt.linkNotifiedAt`).
 - Task scadute (Simone, 20/11): stessa pila e stesso timer. Dal minuto dopo la scadenza (`dueDate` + `dueTime`: 14:00 → 14:01; senza ora dalla mezzanotte del giorno dopo, quando diventa rossa) compare una notifica che non se ne va da sola: si chiude solo con la X (`t.dismissedAt`) o con "Fatto". Clic = Dashboard. `dueTaskNotifications`, `taskDueMs`; di sistema una volta (`t.notifiedAt`).
 
 **Round Conferme**
