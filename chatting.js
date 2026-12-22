@@ -13,9 +13,13 @@
  *   e crea un "Da richiamare" (cb.chattingLeadId). Da lì si preme Chiama e si mettono gli esiti
  *   classici; la chiamata conta come "Chatting" (isChattingCall). Annulla = il lead resta dov'era.
  *   Tolto da questo passo, il richiamo non ancora fatto sparisce.
+ * - Ha risposto (l.replied): da quando entra in "In conversazione" il lead è uno che ha risposto, e
+ *   lo resta anche se torna in Follow-up 1, 2, 3 o in Attesa. Si corregge a mano dalla scheda.
+ * - Stats (renderStats): vedi chattingStats.
  *
  * Dati: db.chattingLeads[] = { id, igName, source, sourceOther, phone, stage, stageAt, createdAt,
- *   updatedAt, notes: [{ id, text, createdAt, editedAt? }], callbackId, dismissedAt, notifiedAt }.
+ *   updatedAt, notes: [{ id, text, createdAt, editedAt? }], callbackId, dismissedAt, notifiedAt,
+ *   replied? (true/false), discardReason? (DISCARD_REASONS) }.
  * Stanno nella riga "stato" online e si uniscono voce per voce (cloud-sync.js).
  *
  * Come lead.js: tutto dentro Chatting, usa le funzioni globali e si carica prima di app.js.
@@ -33,6 +37,8 @@ const Chatting = (function () {
     { id: 'appuntamento', label: 'Appuntamento fissato' }
   ];
   const SOURCES = ['Nuovo follower', 'Like a reel/post', "Like a un'inserzione", 'Commento a post/inserzione', 'Altro'];
+  const REPLIED_STAGES = ['conversazione', 'appuntamento'];
+  const DISCARD_REASONS = [['non_titolare', 'Non titolare', 'non titolari'], ['non_interessata', 'Non interessata', 'non interessate'], ['altro', 'Altro', 'altro motivo']];
   const TIMED_STAGES = ['attesa', 'fu1', 'fu2', 'fu3'];
   const FU_MS = 48 * 3600000;
   const VIEW_KEY = 'comms_chattingVista';
@@ -95,7 +101,18 @@ const Chatting = (function () {
     cb.status = 'removed';
     return true;
   }
+  /**
+   * Ha mai risposto? In conversazione e Appuntamento fissato: sempre. Negli altri passi vale
+   * l.replied (messo da setStage o a mano). Gli Scartati importati dal foglio di Hamza (passo a
+   * mezzanotte esatta, mai spostati nel tool) avevano tutti risposto.
+   */
+  function hasReplied(l) {
+    if (REPLIED_STAGES.includes(l.stage)) return true;
+    if (typeof l.replied === 'boolean') return l.replied;
+    return l.stage === 'scartato' && localDateTimeValue(new Date(l.stageAt)).slice(11, 16) === '00:00' && String(l.id).startsWith('chat_imp_');
+  }
   function setStage(l, stage) {
+    if (hasReplied(l) || REPLIED_STAGES.includes(stage)) l.replied = true;
     l.stage = stage;
     l.stageAt = l.updatedAt = new Date().toISOString();
     persist();
@@ -228,10 +245,11 @@ const Chatting = (function () {
     return localDateTimeValue(new Date(l.createdAt)).slice(11, 16) === '00:00' ? t.split(',')[0] : t;
   }
   const notesCountHtml = l => (l.notes || []).length ? `<span class="ch-notes-n" title="Note">📒 ${l.notes.length}</span>` : '';
+  const repliedHtml = l => TIMED_STAGES.includes(l.stage) && hasReplied(l) ? '<span class="ch-replied">Ha risposto</span>' : '';
   const isLate = l => isDue(l) ? 'is-due' : '';
 
   function cardHtml(l) {
-    const foot = followUpHtml(l) + apptLineHtml(l) + notesCountHtml(l);
+    const foot = followUpHtml(l) + repliedHtml(l) + apptLineHtml(l) + notesCountHtml(l);
     return `
       <article class="ch-card ${isLate(l)}" data-ch-lead="${l.id}">
         <button type="button" class="ch-name" data-ch-open="${l.id}">${esc(nameOf(l))}</button>
@@ -274,7 +292,7 @@ const Chatting = (function () {
     return `
       <div class="ch-row ${isLate(l)}" data-ch-lead="${l.id}">
         <button type="button" class="ch-name" data-ch-open="${l.id}">${esc(nameOf(l))}</button>
-        <span class="ch-row-foot">${followUpHtml(l)}${apptLineHtml(l)}${notesCountHtml(l)}</span>
+        <span class="ch-row-foot">${followUpHtml(l)}${repliedHtml(l)}${apptLineHtml(l)}${notesCountHtml(l)}</span>
         <span class="ch-meta">${esc(sourceOf(l) || '—')}</span>
         <span class="ch-meta">${esc(entryText(l))}</span>
         <select class="setter-status-select" data-ch-stage="${l.id}" aria-label="Passo di ${esc(nameOf(l))}">${stageOptions(l)}</select>
@@ -431,6 +449,8 @@ const Chatting = (function () {
           <h2 class="ch-title">${esc(nameOf(l))}</h2>
           <div class="ch-foot">${followUpHtml(l)}</div>
           <label class="field">Passo<select id="chlStage">${stageOptions(l)}</select></label>
+          ${REPLIED_STAGES.includes(l.stage) ? '' : `<label class="field">Ha risposto?<select id="chlReplied"><option value="">No</option><option value="1" ${hasReplied(l) ? 'selected' : ''}>Sì</option></select></label>`}
+          ${l.stage === 'scartato' ? `<label class="field">Motivo dello scarto (facoltativo)<select id="chlReason"><option value="">—</option>${DISCARD_REASONS.map(([k, label]) => `<option value="${k}" ${l.discardReason === k ? 'selected' : ''}>${label}</option>`).join('')}</select></label>` : ''}
           <label class="field">Nome IG<input type="text" id="chlName" maxlength="120" value="${esc(l.igName || '')}"></label>
           <label class="field">Fonte lead<select id="chlSource">${sourceOptions(l.source)}</select></label>
           <label class="field" id="chlOtherWrap" ${l.source === 'Altro' ? '' : 'hidden'}>Quale? (facoltativo)<input type="text" id="chlOther" maxlength="120" value="${esc(l.sourceOther || '')}"></label>
@@ -455,6 +475,10 @@ const Chatting = (function () {
       cur[field] = v; cur.updatedAt = new Date().toISOString(); persist();
     };
     document.getElementById('chlStage').addEventListener('change', e => moveTo(byId(id), e.target.value, again));
+    const repliedSel = document.getElementById('chlReplied');
+    if (repliedSel) repliedSel.addEventListener('change', e => save('replied', !!e.target.value));
+    const reasonSel = document.getElementById('chlReason');
+    if (reasonSel) reasonSel.addEventListener('change', e => save('discardReason', e.target.value || null));
     const whenBtn = document.getElementById('chlWhen');
     if (whenBtn) whenBtn.addEventListener('click', () => openWhenModal(byId(id), again));
     document.getElementById('chlName').addEventListener('change', e => {
@@ -623,6 +647,76 @@ const Chatting = (function () {
     if (changed && !drag && !(document.activeElement && document.activeElement.matches('[data-ch-stage]'))) drawBoard();
   }
 
+  /* ===================== Stats ===================== */
+  /**
+   * Lead entrati nel periodo (data di ingresso), contati per come stanno adesso (Simone, 22/12):
+   * - Hanno risposto: hasReplied, anche se ora sono in un follow-up o scartati.
+   * - Call fissate: in Appuntamento fissato, o con la chiamata già fatta anche se poi spostati.
+   * - Interessate, senza call fissata: hanno risposto, non scartate e senza call.
+   */
+  function chattingStats(range) {
+    const list = leads().filter(l => !range || inRange(l.createdAt, range));
+    const hasCall = l => l.stage === 'appuntamento' || (callbackOf(l) || {}).status === 'done';
+    const discarded = list.filter(l => l.stage === 'scartato');
+    const old = list.filter(l => Date.now() - new Date(l.createdAt).getTime() >= FU_MS);
+    const bySource = new Map();
+    list.forEach(l => {
+      const k = l.source || 'Senza fonte';
+      const r = bySource.get(k) || { source: k, leads: 0, replied: 0, calls: 0 };
+      r.leads++; if (hasReplied(l)) r.replied++; if (hasCall(l)) r.calls++;
+      bySource.set(k, r);
+    });
+    return {
+      total: list.length,
+      replied: list.filter(hasReplied).length,
+      interested: list.filter(l => hasReplied(l) && l.stage !== 'scartato' && !hasCall(l)).length,
+      calls: list.filter(hasCall).length,
+      discarded: discarded.length,
+      reasons: DISCARD_REASONS.concat([['', 'senza motivo', 'senza motivo']])
+        .map(([k, one, many]) => { const n = discarded.filter(l => (l.discardReason || '') === k).length; return [n, n === 1 ? one.toLowerCase() : many]; })
+        .filter(([n]) => n),
+      old: old.length, oldReplied: old.filter(hasReplied).length,
+      sources: [...bySource.values()].sort((a, b) => b.leads - a.leads)
+    };
+  }
+
+  function renderStats() {
+    const s = chattingStats(getPeriodRangeOrNull());
+    const pct = (n, tot) => tot ? fmtPctIt(n / tot * 100) : '—';
+    const row = (label, n, text) => `<tr><td>${label}</td><td class="num">${n}</td><td>${text}</td></tr>`;
+    const oldText = s.old && s.old < s.total ? ` (${pct(s.oldReplied, s.old)} tra le ${s.old} contattate da più di 48 ore)` : '';
+    appRoot.innerHTML = `
+      ${renderPeriodBar()}
+      <section class="kpi-grid">
+        <div class="kpi-card"><div class="kpi-value">${s.total}</div><div class="kpi-label">Lead contattate</div></div>
+        <div class="kpi-card"><div class="kpi-value">${pct(s.replied, s.total)}</div><div class="kpi-label">Tasso di risposta · ${s.replied} su ${s.total}</div></div>
+        <div class="kpi-card"><div class="kpi-value">${s.interested}</div><div class="kpi-label">Interessate, senza call</div></div>
+        <div class="kpi-card"><div class="kpi-value">${s.calls}</div><div class="kpi-label">Call fissate</div></div>
+      </section>
+      <section class="card call-types ch-funnel">
+        <h3>Funnel</h3>
+        <p class="text-dim call-types-note">Lead entrate nel periodo. Chi è stata in conversazione conta sempre come "ha risposto", anche se ora è in un follow-up.</p>
+        <table class="simple-table">
+          <thead><tr><th>Passaggio</th><th class="num">Numero</th><th>%</th></tr></thead>
+          <tbody>
+            ${row('Lead contattate', s.total, s.total ? '100%' : '—')}
+            ${row('Hanno risposto', s.replied, pct(s.replied, s.total) + oldText)}
+            ${row('Interessate, senza call fissata', s.interested, pct(s.interested, s.replied) + ' di chi ha risposto')}
+            ${row('Call fissate', s.calls, `${pct(s.calls, s.total)} del totale, ${pct(s.calls, s.replied)} di chi ha risposto`)}
+            ${row('Scartate', s.discarded, s.discarded ? s.reasons.map(([n, t]) => n + ' ' + t).join(', ') : '—')}
+          </tbody>
+        </table>
+      </section>
+      <section class="card call-types">
+        <h3>Per fonte</h3>
+        <table class="simple-table">
+          <thead><tr><th>Fonte</th><th class="num">Lead</th><th class="num">Risposte</th><th class="num">Tasso di risposta</th><th class="num">Call</th></tr></thead>
+          <tbody>${s.sources.map(r => `<tr><td>${esc(r.source)}</td><td class="num">${r.leads}</td><td class="num">${r.replied}</td><td class="num">${pct(r.replied, r.leads)}</td><td class="num">${r.calls}</td></tr>`).join('') || '<tr><td colspan="5" class="text-dim">Nessun lead nel periodo.</td></tr>'}</tbody>
+        </table>
+      </section>`;
+    wirePeriodBar(renderStats);
+  }
+
   /* ===================== 👤 Account: interruttore ===================== */
   function accountToggleHtml() {
     return `<div class="setrow"><div><b>Chatting</b><p>Pipeline dei lead in chat, con i follow-up ogni 48 ore.</p></div><button type="button" class="tog ${isOn() ? '' : 'off'}" id="togChatting" aria-pressed="${isOn()}" aria-label="Chatting"></button></div>`;
@@ -640,5 +734,5 @@ const Chatting = (function () {
     document.querySelectorAll('[data-chatting-only]').forEach(el => { el.hidden = !isOn(); });
   }
 
-  return { isOn, applyNav, renderPage, renderLead, notificationsHtml, onNotifyClick, tick, accountToggleHtml, wireAccountToggle };
+  return { isOn, applyNav, renderPage, renderLead, renderStats, notificationsHtml, onNotifyClick, tick, accountToggleHtml, wireAccountToggle };
 })();

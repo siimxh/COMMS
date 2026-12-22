@@ -2795,3 +2795,6 @@ body.ch-dragging .cb-notify { pointer-events: none; opacity: 0.4; }
 .ch-note-menu button { padding: 8px 10px; border: 0; border-radius: 8px; background: transparent; color: var(--neutral-900); font: inherit; text-align: left; cursor: pointer; }
 .ch-note-menu button:hover { background: var(--neutral-50); }
 .ch-when { align-self: flex-start; }
+.ch-replied { padding: 2px 8px; border-radius: var(--radius-pill); background: var(--success-bg, var(--neutral-100)); color: var(--success); font-weight: 600; white-space: nowrap; }
+.ch-funnel td:nth-child(3), .ch-funnel th:nth-child(3) { padding-left: 24px; }
+@media (max-width: 700px) { .call-types .simple-table th, .call-types .simple-table td { padding-left: 4px; padding-right: 4px; } .ch-funnel td:nth-child(3), .ch-funnel th:nth-child(3) { padding-left: 12px; } }

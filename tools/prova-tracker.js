@@ -135,7 +135,7 @@ function loadPlaywright() {
   fs.mkdirSync(outDir, { recursive: true });
   // Route del restyling (step 2). La tabella Appuntamenti Venditore non c'è più (step 15).
   const routes = ['#/dashboard', '#/setting-appuntamenti', '#/sessioni', '#/setting-statistiche',
-    '#/venditore-lead', '#/venditore-statistiche', '#/chatting', '#/impostazioni'];
+    '#/venditore-lead', '#/venditore-statistiche', '#/chatting', '#/chatting-statistiche', '#/impostazioni'];
   // Route vecchie: devono portare alla nuova.
   const redirects = [['#/oggi', '#/dashboard'], ['#/venditore-appuntamenti', '#/venditore-lead'], ['#/venditore-tabella', '#/venditore-lead']];
   for (const [from, to] of redirects) {

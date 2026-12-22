@@ -262,9 +262,11 @@ function animateKpiValues(root) {
  * Anche #/venditore-tabella porta alla lista Lead. */
 const SETTING_SUBROUTES = { appuntamenti: 'setting-appuntamenti', sessioni: 'sessioni', statistiche: 'setting-statistiche' };
 const VENDITORE_SUBROUTES = { lead: 'venditore-lead', statistiche: 'venditore-statistiche' };
+const CHATTING_SUBROUTES = { lead: 'chatting', statistiche: 'chatting-statistiche' };
 const ROUTE_REDIRECTS = { oggi: 'dashboard', 'venditore-appuntamenti': 'venditore-lead', 'venditore-tabella': 'venditore-lead' };
 const SETTING_TAB_LABELS = { appuntamenti: 'Appuntamenti', sessioni: 'Sessioni', statistiche: 'Stats' };
 const VENDITORE_TAB_LABELS = { lead: 'Lead', statistiche: 'Statistiche' };
+const CHATTING_TAB_LABELS = { lead: 'Lead', statistiche: 'Stats' };
 
 function isSettingRouteName(route) {
   return route === 'setting' || Object.values(SETTING_SUBROUTES).includes(route);
@@ -325,7 +327,7 @@ function renderRoute() {
     try { history.replaceState(null, '', '#/' + route); } catch (e) { /* solo l'indirizzo, la pagina va lo stesso */ }
   }
   if (!venditoreOn && isVenditoreRouteName(route)) route = 'dashboard';
-  if (route === 'chatting' && !Chatting.isOn()) route = 'dashboard';
+  if (Object.values(CHATTING_SUBROUTES).includes(route) && !Chatting.isOn()) route = 'dashboard';
 
   // Sezione e tab attive (barra laterale + tab in alto).
   let section = 'dashboard';
@@ -345,8 +347,9 @@ function renderRoute() {
     uiState.venditoreTab = tab;
   } else if (route === 'impostazioni') {
     section = 'impostazioni';
-  } else if (route === 'chatting') {
+  } else if (Object.values(CHATTING_SUBROUTES).includes(route)) {
     section = 'chatting';
+    tab = route === 'chatting-statistiche' ? 'statistiche' : 'lead';
   }
   updateSidebarActive(section);
   renderPageBar(section, tab);
@@ -358,6 +361,7 @@ function renderRoute() {
   else if (route === 'lead' && parts[1]) LeadCRM.renderLead(parts[1]);
   else if (section === 'venditore') renderVenditorePage();
   else if (route === 'chatting' && parts[1]) Chatting.renderLead(parts[1]);
+  else if (route === 'chatting-statistiche') Chatting.renderStats();
   else if (route === 'chatting') Chatting.renderPage();
   else if (route === 'impostazioni') renderBuilderPage();
   else renderDashboard();
@@ -394,6 +398,7 @@ function renderPageBar(section, tab) {
   let defs = null;
   if (section === 'setting') defs = Object.keys(SETTING_TAB_LABELS).map(k => [k, SETTING_TAB_LABELS[k], SETTING_SUBROUTES[k]]);
   if (section === 'venditore') defs = Object.keys(VENDITORE_TAB_LABELS).map(k => [k, VENDITORE_TAB_LABELS[k], VENDITORE_SUBROUTES[k]]);
+  if (section === 'chatting') defs = Object.keys(CHATTING_TAB_LABELS).map(k => [k, CHATTING_TAB_LABELS[k], CHATTING_SUBROUTES[k]]);
   tabsEl.innerHTML = defs ? `<div class="tabs" role="tablist">${defs.map(([k, label, r]) =>
     `<button class="tab ${k === tab ? 'active' : ''}" role="tab" aria-selected="${k === tab}" data-tab-route="${r}">${label}</button>`).join('')}</div>` : '';
 }
