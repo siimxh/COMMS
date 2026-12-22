@@ -156,6 +156,7 @@ Cerca per nome funzione (`grep -n "function nome"`), i numeri di riga cambiano.
 - Richiamata: `startCallbackCall`, `renderCallbackCallScreen`, `logCallbackCall`, `appendCallbackCallToSession`. Tre squilli su "senza risposta" (`CALLBACK_MAX_CALL_ATTEMPTS = 3`, Simone 30/11; prima 2).
 - Checklist nella richiamata con l'esito "conferma appuntamento": stessa regola della sessione (almeno una voce, unione). `saveCallbackConfirmChecklist`: se un solo appuntamento candidato ha lo stesso telefono (`sureConfirmApptForPhone`) salva subito, altrimenti "Quale appuntamento?" con la ricerca già sul nome. Se la chiamata è finita nella sessione aperta, "Annulla ultimo esito" la toglie, rimette la checklist e riporta il richiamo tra i Da richiamare (`undoState.callback`). Senza sessione aperta non c'è il tasto (come per ogni richiamata).
 - Round Recupero: non ha un esito di conferma, quindi lì la checklist si salva solo con "Appuntamento fissato" (`openRecoveryAppointmentModal`).
+- Esiti di un richiamo senza pipeline (Round Recupero, Chatting): `callbackPipeline`, quella dell'ultima sessione.
 - Senza sessione aperta, le richiamate finiscono nella sessione automatica del giorno "Richiami" (`CALLBACK_AUTO_PIPELINE_ID`).
 - Notifica all'ora del richiamo, su ogni pagina: `startCallbackNotifications` (timer ogni 20 s, avviato a fine `startForUser`, uno solo), `refreshCallbackNotifications` (anche da `persist` e `renderRoute`), clic → `openCallbackFromNotification`, X → `cb.dismissedAt`. Notifica di sistema solo se il permesso è dato da 👤 Account (`cb.notifiedAt`). Funziona solo con il tool aperto.
 - Link 15 minuti prima (Simone, 09/12): appuntamenti Setter di oggi da confermare o confermati 24h; da `scheduledAt` − 15 min notifica "Manda il link a …" con il tasto "Ho mandato il link" (`apt.linkSentAt`) e la X (`apt.linkNotifyDismissedAt`), non se ne va da sola. `dueLinkNotifications`; di sistema una volta (`apt.linkNotifiedAt`).
@@ -203,8 +204,9 @@ Cerca per nome funzione (`grep -n "function nome"`), i numeri di riga cambiano.
 - La usa solo Hamza. Interruttore `db.settings.chattingOn` in 👤 Account, **spento di default**; spento nasconde voce, pagine e notifiche, i dati restano.
 - Passi (`STAGES`, gli id non si cambiano): Primo messaggio, Attesa risposta, Follow-up 1, 2, 3, In conversazione, Scartato, Appuntamento fissato. Cambio di passo sempre da `moveTo` (trascinamento, tendina, scheda).
 - Vista Colonne o Lista (localStorage `comms_chattingVista`); colonne chiudibili (`comms_chattingColonneChiuse`). Trascinamento con eventi pointer: mouse subito, dito tenendo premuto 300 ms.
-- Follow-up 1, 2 e 3: 48 ore esatte da `stageAt` (`isDue`). Scaduto = scheda rossa, numero nella barra laterale, notifica nella pila dei Da richiamare (X = `dismissedAt`, di sistema una volta = `notifiedAt`). Più di 3 insieme: le altre in una notifica sola. Dopo Follow-up 3 dice "Giro finito". Scartato = morto.
-- Appuntamento fissato: chiede giorno e ora e crea un appuntamento Setter normale (`apt.chattingLeadId`, `lead.appointmentId`); da lì valgono le regole Setter. Riportato indietro, l'appuntamento resta in Setting; se è ancora in piedi non se ne crea un doppione.
+- Attesa risposta, Follow-up 1, 2 e 3: 48 ore esatte da `stageAt` (`dueMs`, `isDue`); se scade di domenica slitta a lunedì alle 10:00. Scaduto = scheda rossa, numero nella barra laterale, notifica nella pila dei Da richiamare (X = `dismissedAt`, di sistema una volta = `notifiedAt`). Più di 3 insieme: le altre in una notifica sola. Dopo Follow-up 3 dice "Giro finito". Scartato = morto.
+- Appuntamento fissato **non è un appuntamento vero**: è la chiamata di setting. Chiede giorno e ora (`openWhenModal`) e crea un Da richiamare (`cb.chattingLeadId`, `lead.callbackId`). "Chiama" apre la schermata della richiamata con gli esiti classici; la chiamata conta come tipo "Chatting" (`isChattingCall`; senza sessione aperta va nella sessione automatica "Chatting"). Spostato o eliminato il lead, il richiamo non ancora fatto sparisce. Senza data (importati): "Metti giorno e ora" nella scheda.
+- Data di ingresso a mezzanotte esatta = importata da un foglio senza ora: si mostra solo il giorno.
 
 **Dati**
 - `exportData` / `importData` (backup .json). Importa sostituisce tutto anche online.
@@ -229,7 +231,7 @@ Dove viene salvato (vedi `cloud-sync.js`):
 
 - `pipelines[]`: liste di chiamata, ognuna con i suoi `outcomes[]` (`isConversion`, `isNoAnswer`).
 - `sessions[]` e `activeSession`: ogni sessione ha `calls[]`, `startedAt`, `endedAt`, `pausedTotalMs`, `skips` (la sessione aperta anche `checklist`, spunte in corso).
-- Chiamata: `{ id, timestamp, outcomeId, outcomeLabel, isConversion, isNoAnswer, isSecondAttempt, groupId, undoState? }` + al massimo un flag di tipo: `isCallbackCall`, `isConfirmCall`, `isRecoveryCall`, `isLeadFollowUpCall` (senza flag = sessione normale; `CALL_TYPES`, `callTypeOf` in utils.js).
+- Chiamata: `{ id, timestamp, outcomeId, outcomeLabel, isConversion, isNoAnswer, isSecondAttempt, groupId, undoState? }` + al massimo un flag di tipo: `isCallbackCall`, `isConfirmCall`, `isRecoveryCall`, `isLeadFollowUpCall`, `isChattingCall` (senza flag = sessione normale; `CALL_TYPES`, `callTypeOf` in utils.js).
   - `groupId` = il lead. Più chiamate con lo stesso `groupId` = un solo lead.
 - `appointments[]`: campi in `newAppointment()`. `role` è `'setter'` o `'venditore'`.
   - Setter: `presentedStatus` ∈ `no`, `confirmed24h`, `presented`, `no_show`, `annullato`, `spostato`.
@@ -241,7 +243,7 @@ Dove viene salvato (vedi `cloud-sync.js`):
 - `callbacks[]`: i "Da richiamare" (+ `notifiedAt`, `dismissedAt` per le notifiche).
 - `recoveryRound[]`: i lead del Round Recupero.
 - `tasks[]`: task scritte a mano con "+ Task" `{ id, text, role, dueDate, dueTime, createdAt, doneAt }`. Fatte = `doneAt`, non si cancellano.
-- `chattingLeads[]`: lead di Chatting `{ id, igName, source, sourceOther, phone, stage, stageAt, createdAt, updatedAt, notes[], appointmentId, dismissedAt, notifiedAt }`, nella riga `stato`.
+- `chattingLeads[]`: lead di Chatting `{ id, igName, source, sourceOther, phone, stage, stageAt, createdAt, updatedAt, notes[], callbackId, dismissedAt, notifiedAt }`, nella riga `stato`.
 - `goals`, `settings` (`accent`, `accentCustom`, `themeMode`, `textSize`, `venditoreOn`, `chattingOn`, `toggles.animatedNumbers`), `callRecordings[]`.
 - Campi nuovi globali vanno in `defaultData()` e `mergeWithDefaults()` (finiscono nella riga `stato`). Campi nuovi di appuntamenti e sessioni passano online da soli (`extra` / `calls` in cloud-sync.js).
 

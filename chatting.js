@@ -5,15 +5,17 @@
  * - Due viste della stessa pipeline: Colonne (si trascina la scheda) e Lista (si trascina la riga
  *   o si usa la tendina). Il browser si ricorda la vista scelta.
  * - Passi: vedi STAGES. L'id è salvato nei dati e non si cambia mai; l'etichetta si può ritoccare.
- * - Follow-up: entrando in Follow-up 1, 2 o 3 parte un conto di 48 ore ESATTE (l.stageAt). Alla
- *   scadenza il lead diventa rosso in pipeline, sale il numero nella barra laterale e arriva la
+ * - Follow-up: entrando in Attesa risposta, Follow-up 1, 2 o 3 parte un conto di 48 ore ESATTE
+ *   (l.stageAt). Se scade di domenica slitta a lunedì alle 10:00. Alla scadenza il lead diventa rosso in pipeline, sale il numero nella barra laterale e arriva la
  *   notifica, nella stessa pila dei Da richiamare. Cambiando passo il conto riparte.
  * - Scartato = lead morto: nessun conto, nessuna notifica.
- * - Appuntamento Fissato: chiede giorno e ora e crea un normale appuntamento Setter (statistiche,
- *   conferme, no show e Round Recupero come tutti gli altri). Annulla = il lead resta dov'era.
+ * - Appuntamento Fissato NON è un appuntamento vero, è la chiamata di setting: chiede giorno e ora
+ *   e crea un "Da richiamare" (cb.chattingLeadId). Da lì si preme Chiama e si mettono gli esiti
+ *   classici; la chiamata conta come "Chatting" (isChattingCall). Annulla = il lead resta dov'era.
+ *   Tolto da questo passo, il richiamo non ancora fatto sparisce.
  *
  * Dati: db.chattingLeads[] = { id, igName, source, sourceOther, phone, stage, stageAt, createdAt,
- *   updatedAt, notes: [{ id, text, createdAt, editedAt? }], appointmentId, dismissedAt, notifiedAt }.
+ *   updatedAt, notes: [{ id, text, createdAt, editedAt? }], callbackId, dismissedAt, notifiedAt }.
  * Stanno nella riga "stato" online e si uniscono voce per voce (cloud-sync.js).
  *
  * Come lead.js: tutto dentro Chatting, usa le funzioni globali e si carica prima di app.js.
@@ -31,7 +33,7 @@ const Chatting = (function () {
     { id: 'appuntamento', label: 'Appuntamento fissato' }
   ];
   const SOURCES = ['Nuovo follower', 'Like a reel/post', "Like a un'inserzione", 'Commento a post/inserzione', 'Altro'];
-  const FU_STAGES = ['fu1', 'fu2', 'fu3'];
+  const TIMED_STAGES = ['attesa', 'fu1', 'fu2', 'fu3'];
   const FU_MS = 48 * 3600000;
   const VIEW_KEY = 'comms_chattingVista';
   const COLLAPSED_KEY = 'comms_chattingColonneChiuse';
@@ -57,7 +59,12 @@ const Chatting = (function () {
   const collapsed = () => readStore(COLLAPSED_KEY, '').split(',').filter(Boolean);
 
   /* ===================== Follow-up: 48 ore ===================== */
-  const dueMs = l => FU_STAGES.includes(l.stage) ? new Date(l.stageAt).getTime() + FU_MS : NaN;
+  function dueMs(l) {
+    if (!TIMED_STAGES.includes(l.stage)) return NaN;
+    const d = new Date(new Date(l.stageAt).getTime() + FU_MS);
+    if (d.getDay() === 0) { d.setDate(d.getDate() + 1); d.setHours(10, 0, 0, 0); } // domenica → lunedì alle 10
+    return d.getTime();
+  }
   const isDue = l => dueMs(l) <= Date.now();
   const markCovers = (l, field) => !!l[field] && new Date(l[field]).getTime() >= dueMs(l);
   const dueLeads = () => isOn() ? leads().filter(isDue).sort((a, b) => dueMs(a) - dueMs(b)) : [];
@@ -77,18 +84,17 @@ const Chatting = (function () {
   }
 
   /* ===================== Cambio di passo ===================== */
-  /** Appuntamento attuale del lead: se è stato spostato segue quello nuovo. */
-  function apptOf(l) {
-    let a = l.appointmentId && db.appointments.find(x => x.id === l.appointmentId);
-    for (let i = 0; a && a.rescheduledToId && i < 50; i++) {
-      const next = db.appointments.find(x => x.id === a.rescheduledToId);
-      if (!next) break;
-      a = next;
-    }
-    return a || null;
-  }
-  const apptOpen = a => !!a && (!a.presentedStatus || a.presentedStatus === 'no' || a.presentedStatus === 'confirmed24h');
+  /** Il richiamo creato da "Appuntamento fissato" (null se tolto o mai creato). */
+  const callbackOf = l => (l.callbackId && (db.callbacks || []).find(c => c.id === l.callbackId && c.status !== 'removed')) || null;
+  const isPendingCb = cb => !!cb && cb.status === 'pending';
 
+  /** Il lead non è più in "Appuntamento fissato" (o viene eliminato): il richiamo non serve più. */
+  function dropCallback(l) {
+    const cb = callbackOf(l);
+    if (!isPendingCb(cb)) return false;
+    cb.status = 'removed';
+    return true;
+  }
   function setStage(l, stage) {
     l.stage = stage;
     l.stageAt = l.updatedAt = new Date().toISOString();
@@ -97,49 +103,37 @@ const Chatting = (function () {
   /** Punto unico per cambiare passo (trascinamento, tendina, scheda). onDone ridisegna sempre. */
   function moveTo(l, stage, onDone) {
     if (!l || !STAGES.some(s => s.id === stage) || l.stage === stage) { onDone(); return; }
-    // Appuntamento ancora in piedi già creato da qui: niente doppione.
-    if (stage === 'appuntamento' && !apptOpen(apptOf(l))) {
+    if (stage === 'appuntamento') {
       onDone(); // rimette tendina e scheda al loro posto finché non si salva
-      openApptModal(l, onDone);
+      openWhenModal(l, onDone);
       return;
     }
-    const leavingAppt = l.stage === 'appuntamento' && apptOpen(apptOf(l));
+    const dropped = l.stage === 'appuntamento' && dropCallback(l);
     setStage(l, stage);
     onDone();
-    showToast(leavingAppt ? "Spostato. L'appuntamento resta in Setting → Appuntamenti." : nameOf(l) + ' → ' + stageDef(stage).label);
+    showToast(nameOf(l) + ' → ' + stageDef(stage).label + (dropped ? '. Tolto dai Da richiamare.' : ''));
   }
 
-  function openApptModal(l, onDone) {
-    openModal(`
-      <h3>Appuntamento fissato</h3>
-      <p class="modal-sub">Entra tra gli appuntamenti di Setting, come tutti gli altri.</p>
-      <label class="field">Nome<input type="text" id="chApptName" maxlength="120" value="${esc(l.igName || '')}"></label>
-      <label class="field">Telefono (facoltativo)<input type="tel" id="chApptPhone" value="${esc(l.phone || '')}" placeholder="Per il WhatsApp delle conferme"></label>
-      <label class="field">Data e ora<input type="datetime-local" id="chApptWhen"></label>
-      <div class="modal-actions">
-        <button class="btn-ghost" id="chApptCancel">Annulla</button>
-        <button class="btn-primary" id="chApptSave">Salva</button>
-      </div>`);
-    document.getElementById('chApptCancel').addEventListener('click', closeModal);
-    document.getElementById('chApptSave').addEventListener('click', () => {
-      const cur = byId(l.id); // un'unione con l'altro dispositivo può aver sostituito l'oggetto
-      const name = document.getElementById('chApptName').value.trim();
-      const when = document.getElementById('chApptWhen').value;
-      if (!cur) { closeModal(); onDone(); return; }
-      if (!name) { showToast("Inserisci il nome dell'appuntamento.", true); return; }
-      if (!when) { showToast("Inserisci data e ora dell'appuntamento.", true); return; }
-      const apt = newAppointment('setter');
-      apt.clientName = name;
-      apt.phone = document.getElementById('chApptPhone').value.trim() || null;
-      apt.scheduledAt = when;
-      apt.chattingLeadId = cur.id;
-      db.appointments.unshift(apt);
-      if (apt.phone && !cur.phone) cur.phone = apt.phone;
-      cur.appointmentId = apt.id;
-      setStage(cur, 'appuntamento');
-      closeModal();
-      onDone();
-      showToast('Appuntamento aggiunto in Setting → Appuntamenti.');
+  /** "Appuntamento fissato": giorno e ora della chiamata → un Da richiamare segnato Chatting. */
+  function openWhenModal(l, onDone) {
+    openCallbackModal({
+      title: 'Appuntamento fissato',
+      prefillName: l.igName || '',
+      prefillPhone: l.phone || '',
+      prefillNotes: l.notes || [],
+      sourcePipelineName: 'Chatting',
+      chattingLeadId: l.id,
+      afterSave: cb => {
+        const cur = byId(l.id); // un'unione con l'altro dispositivo può aver sostituito l'oggetto
+        if (cur && cb) {
+          dropCallback(cur);
+          cur.callbackId = cb.id;
+          if (cb.phone && !cur.phone) cur.phone = cb.phone;
+          if (cur.stage === 'appuntamento') { cur.updatedAt = new Date().toISOString(); persist(); }
+          else setStage(cur, 'appuntamento');
+        }
+        onDone();
+      }
     });
   }
 
@@ -175,7 +169,7 @@ const Chatting = (function () {
         sourceOther: source === 'Altro' ? document.getElementById('chOther').value.trim() : '',
         phone: '', stage, stageAt: now, createdAt: now, updatedAt: now,
         notes: note ? [{ id: uid('nota'), text: note, createdAt: now }] : [],
-        appointmentId: null, dismissedAt: null, notifiedAt: null
+        callbackId: null, dismissedAt: null, notifiedAt: null
       });
       persist();
       closeModal();
@@ -214,15 +208,24 @@ const Chatting = (function () {
     const list = leads().filter(l => stageDef(l.stage).id === stage &&
       (!q || String(l.igName || '').toLowerCase().includes(q) || String(l.phone || '').replace(/\s/g, '').includes(q.replace(/\s/g, ''))));
     // Follow-up: prima chi scade prima. Gli altri: prima gli ultimi arrivati nel passo.
-    const dir = FU_STAGES.includes(stage) ? 1 : -1;
+    const dir = TIMED_STAGES.includes(stage) ? 1 : -1;
     return list.sort((a, b) => dir * String(a.stageAt).localeCompare(String(b.stageAt)));
   }
 
+  /** Quando va chiamato, o com'è finita la chiamata. */
+  function callText(l) {
+    const cb = callbackOf(l);
+    if (!cb) return '';
+    return isPendingCb(cb) ? fmtApptWhen(cb.scheduledAt) : 'Chiamato: ' + (cb.resolvedOutcomeLabel || '—');
+  }
   function apptLineHtml(l) {
-    const a = l.stage === 'appuntamento' ? apptOf(l) : null;
-    if (!a) return '';
-    const st = a.presentedStatus && a.presentedStatus !== 'no' ? ' · ' + SETTER_PRESENTED_LABEL[a.presentedStatus] : '';
-    return `<span class="ch-appt">${esc(fmtApptWhen(a.scheduledAt) + st)}</span>`;
+    if (l.stage !== 'appuntamento') return '';
+    return `<span class="ch-appt">${esc(callText(l) || 'Senza data')}</span>`;
+  }
+  /** Data di ingresso. A mezzanotte esatta = importata da un foglio senza l'ora: solo il giorno. */
+  function entryText(l) {
+    const t = fmtDateTime(l.createdAt);
+    return localDateTimeValue(new Date(l.createdAt)).slice(11, 16) === '00:00' ? t.split(',')[0] : t;
   }
   const notesCountHtml = l => (l.notes || []).length ? `<span class="ch-notes-n" title="Note">📒 ${l.notes.length}</span>` : '';
   const isLate = l => isDue(l) ? 'is-due' : '';
@@ -233,7 +236,7 @@ const Chatting = (function () {
       <article class="ch-card ${isLate(l)}" data-ch-lead="${l.id}">
         <button type="button" class="ch-name" data-ch-open="${l.id}">${esc(nameOf(l))}</button>
         ${sourceOf(l) ? `<div class="ch-meta">${esc(sourceOf(l))}</div>` : ''}
-        <div class="ch-meta">Ingresso ${esc(fmtDateTime(l.createdAt))}</div>
+        <div class="ch-meta">Ingresso ${esc(entryText(l))}</div>
         ${foot ? `<div class="ch-foot">${foot}</div>` : ''}
       </article>`;
   }
@@ -273,7 +276,7 @@ const Chatting = (function () {
         <button type="button" class="ch-name" data-ch-open="${l.id}">${esc(nameOf(l))}</button>
         <span class="ch-row-foot">${followUpHtml(l)}${apptLineHtml(l)}${notesCountHtml(l)}</span>
         <span class="ch-meta">${esc(sourceOf(l) || '—')}</span>
-        <span class="ch-meta">${esc(fmtDateTime(l.createdAt))}</span>
+        <span class="ch-meta">${esc(entryText(l))}</span>
         <select class="setter-status-select" data-ch-stage="${l.id}" aria-label="Passo di ${esc(nameOf(l))}">${stageOptions(l)}</select>
       </div>`;
   }
@@ -420,7 +423,7 @@ const Chatting = (function () {
     const l = byId(id);
     if (!l) { location.hash = '#/chatting'; return; }
     if (ui.leadId !== id) Object.assign(ui, { leadId: id, noteSearch: '', noteAdding: false, noteEditId: null });
-    const a = apptOf(l);
+    const inAppt = l.stage === 'appuntamento';
     appRoot.innerHTML = `
       <a class="back-link" href="#/chatting">← Chatting</a>
       <div class="lead-grid">
@@ -432,8 +435,8 @@ const Chatting = (function () {
           <label class="field">Fonte lead<select id="chlSource">${sourceOptions(l.source)}</select></label>
           <label class="field" id="chlOtherWrap" ${l.source === 'Altro' ? '' : 'hidden'}>Quale? (facoltativo)<input type="text" id="chlOther" maxlength="120" value="${esc(l.sourceOther || '')}"></label>
           <label class="field">Telefono (facoltativo)<input type="tel" id="chlPhone" value="${esc(l.phone || '')}"></label>
-          <div class="field">Data ingresso<span class="ld-static">${esc(fmtDateTime(l.createdAt))}</span></div>
-          ${a ? `<div class="field">Appuntamento<span class="ld-static">${esc(fmtApptWhen(a.scheduledAt))} · ${esc(a.presentedStatus && a.presentedStatus !== 'no' ? SETTER_PRESENTED_LABEL[a.presentedStatus] : 'in programma')}</span></div>` : ''}
+          <div class="field">Data ingresso<span class="ld-static">${esc(entryText(l))}</span></div>
+          ${inAppt ? `<div class="field">Chiamata<span class="ld-static">${esc(callText(l) || 'Senza data')}</span>${isPendingCb(callbackOf(l)) ? '' : '<button type="button" class="btn-ghost btn-sm ch-when" id="chlWhen">Metti giorno e ora</button>'}</div>` : ''}
           <button type="button" class="btn-danger-ghost" id="chlDel">Elimina lead</button>
         </section>
         <section class="card ch-notes">
@@ -452,6 +455,8 @@ const Chatting = (function () {
       cur[field] = v; cur.updatedAt = new Date().toISOString(); persist();
     };
     document.getElementById('chlStage').addEventListener('change', e => moveTo(byId(id), e.target.value, again));
+    const whenBtn = document.getElementById('chlWhen');
+    if (whenBtn) whenBtn.addEventListener('click', () => openWhenModal(byId(id), again));
     document.getElementById('chlName').addEventListener('change', e => {
       const v = e.target.value.trim();
       if (!v) { showToast('Il nome IG non può essere vuoto.', true); e.target.value = nameOf(byId(id)); return; }
@@ -463,7 +468,8 @@ const Chatting = (function () {
     document.getElementById('chlOther').addEventListener('change', e => save('sourceOther', e.target.value.trim()));
     document.getElementById('chlPhone').addEventListener('change', e => save('phone', e.target.value.trim()));
     document.getElementById('chlDel').addEventListener('click', () => showConfirm(
-      `Eliminare "${nameOf(l)}" da Chatting?${a ? " L'appuntamento in Setting resta." : ''}`, () => {
+      `Eliminare "${nameOf(l)}" da Chatting?${isPendingCb(callbackOf(l)) ? ' Sparisce anche dai Da richiamare.' : ''}`, () => {
+        const cur = byId(id); if (cur) dropCallback(cur);
         db.chattingLeads = leads().filter(x => x.id !== id);
         persist();
         location.hash = '#/chatting';
@@ -541,7 +547,7 @@ const Chatting = (function () {
 
   /* ===================== Notifiche (pila dei Da richiamare, app.js) ===================== */
   const toNotify = () => dueLeads().filter(l => !markCovers(l, 'dismissedAt'));
-  const notifySub = l => l.stage === 'fu3' ? 'Follow-up 3 · 48 ore senza risposta: scartalo?' : stageDef(l.stage).label + ' · passate 48 ore';
+  const notifySub = l => l.stage === 'fu3' ? 'Follow-up 3 · nessuna risposta: scartalo?' : stageDef(l.stage).label + ' · 48 ore passate';
 
   function notifyCard(id, title, sub) {
     return `

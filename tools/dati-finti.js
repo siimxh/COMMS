@@ -409,7 +409,7 @@ db.chattingLeads = [
   id: uid('chat'), igName, source, sourceOther: sourceOther || '', phone: '', stage,
   stageAt: iso(addDays(TODAY, -ago), '10:00'), createdAt: iso(addDays(TODAY, -ago - 2), '10:00'), updatedAt: iso(addDays(TODAY, -ago), '10:00'),
   notes: stage === 'conversazione' ? [{ id: uid('nota'), text: 'Chiede informazioni sui prezzi', createdAt: iso(addDays(TODAY, -1), '12:00') }] : [],
-  appointmentId: null, dismissedAt: null, notifiedAt: null
+  callbackId: null, dismissedAt: null, notifiedAt: null
 }));
 
 process.stdout.write(JSON.stringify(db, null, 2) + '\n');

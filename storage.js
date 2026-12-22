@@ -109,7 +109,7 @@ function defaultData() {
     //   isNoAnswer, isSecondAttempt, groupId (= il lead), undoState? } + UN flag di tipo:
     //   isCallbackCall (Da richiamare), isConfirmCall (Round Conferme), isRecoveryCall (Round
     //   Recupero / recupero no show dal lead), isLeadFollowUpCall (follow-up dei lead Venditore,
-    //   restyling 17/10/2026). Senza flag = chiamata di una sessione normale.
+    //   restyling 17/10/2026), isChattingCall (chiamata fissata in Chatting). Senza flag = chiamata di una sessione normale.
     activeSession: null,  // sessione in corso (o null)
     sessionCounter: 0,
 

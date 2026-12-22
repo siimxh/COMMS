@@ -163,12 +163,14 @@ const CALL_TYPES = [
   { key: 'conferme',  label: 'Conferme' },
   { key: 'richiamate', label: 'Richiamate' },
   { key: 'recupero',  label: 'Recupero' },
+  { key: 'chatting',  label: 'Chatting' }, // chiamate fissate in Chatting (Simone, 22/12)
   { key: 'followup',  label: 'Follow-up Venditore' }
 ];
 function callTypeOf(c) {
   if (c.isConfirmCall) return 'conferme';
   if (c.isCallbackCall) return 'richiamate';
   if (c.isRecoveryCall) return 'recupero';
+  if (c.isChattingCall) return 'chatting';
   if (c.isLeadFollowUpCall) return 'followup';
   return 'normale';
 }

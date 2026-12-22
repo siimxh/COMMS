@@ -2794,3 +2794,4 @@ body.ch-dragging .cb-notify { pointer-events: none; opacity: 0.4; }
 .ch-note-menu > div { position: absolute; right: 0; top: 100%; z-index: 5; display: flex; flex-direction: column; min-width: 120px; padding: 4px; background: var(--neutral-0); border: 1px solid var(--neutral-200); border-radius: var(--radius-control); box-shadow: 0 4px 16px var(--neutral-200); }
 .ch-note-menu button { padding: 8px 10px; border: 0; border-radius: 8px; background: transparent; color: var(--neutral-900); font: inherit; text-align: left; cursor: pointer; }
 .ch-note-menu button:hover { background: var(--neutral-50); }
+.ch-when { align-self: flex-start; }

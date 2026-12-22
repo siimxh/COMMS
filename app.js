@@ -628,7 +628,7 @@ function renderCallTypesSection(range) {
   const sessions = range ? getFilteredSessions(db, range, 'all') : db.sessions.slice();
   const byType = computeCallTypeStats(sessions);
   const tot = computeStats(sessions);
-  const rows = CALL_TYPES.map(t => `
+  const rows = CALL_TYPES.filter(t => t.key !== 'chatting' || Chatting.isOn() || byType.chatting.calls).map(t => `
     <tr><td>${escapeHtml(t.label)}</td><td class="num">${byType[t.key].calls}</td><td class="num">${byType[t.key].leads}</td></tr>`).join('');
   return `
     <section class="card call-types">
@@ -737,7 +737,7 @@ function collectDashboardTasks() {
     prio: 2, id: 'cb-' + c.id, role: 'setter', icon: 'phone',
     due: String(c.scheduledAt).slice(0, 16), hasTime: true,
     titleHtml: escapeHtml(c.leadName || '(senza nome)'),
-    subHtml: 'Da richiamare',
+    subHtml: c.chattingLeadId ? 'Da richiamare · Chatting' : 'Da richiamare',
     actionsHtml: `<button class="btn-ghost btn-sm" data-task-call="${c.id}">Chiama</button><button class="btn-icon task-del-btn" data-task-cb-del="${c.id}" title="Togli dai da richiamare" aria-label="Togli dai da richiamare">🗑</button>`
   }));
   // 2b — Round Recupero: una riga per ruolo (Simone, 24/10), con i conteggi che il round
@@ -5365,7 +5365,7 @@ function renderSessionCallbackSidebar(sessionCallbacks) {
     <div class="session-callback-item">
       <div class="session-callback-item-name">${escapeHtml(cb.leadName)}${callbackNotesButton(cb)}<button class="callback-edit-btn" data-edit-callback="${cb.id}" title="Modifica dati del lead">✎</button><button class="callback-edit-btn" data-delete-callback="${cb.id}" title="Togli dai da richiamare">🗑</button></div>
       ${cb.phone ? `<div class="session-callback-item-phone">${escapeHtml(cb.phone)}</div>` : ''}
-      <div class="session-callback-item-when">Oggi · ${fmtTime(cb.scheduledAt)}</div>
+      <div class="session-callback-item-when">Oggi · ${fmtTime(cb.scheduledAt)}${cb.chattingLeadId ? ' · Chatting' : ''}</div>
       <button class="btn-ghost session-callback-item-btn" data-call-callback="${cb.id}">Chiama</button>
     </div>`).join('');
   return `
@@ -5882,6 +5882,16 @@ function appendCallbackCallToSession(callRecord) {
 
 /** Avvia il flusso "Chiama" per un lead "Da richiamare": decide il groupId da usare per
  * questa chiamata (vedi commento su computeStats in utils.js) e apre la schermata. */
+/* CORREZIONE (22/12): un richiamo senza pipeline (nato dal Round Recupero o da Chatting, o con
+ * la pipeline cancellata) usava una lista di esiti ricreata ogni volta con id nuovi: i tasti
+ * non facevano niente. Ora usa la pipeline dell'ultima sessione, o la prima che c'è. */
+const CALLBACK_FALLBACK_OUTCOMES = defaultOutcomesList();
+function callbackPipeline(cb) {
+  const byId = id => db.pipelines.find(p => p.id === id) || null;
+  const last = db.sessions.filter(s => byId(s.pipelineId)).sort((a, b) => String(b.startedAt).localeCompare(String(a.startedAt)))[0];
+  return byId(cb.sourcePipelineId) || (last && byId(last.pipelineId)) || db.pipelines[0] || null;
+}
+
 function startCallbackCall(callbackId) {
   const cb = (db.callbacks || []).find(c => c.id === callbackId);
   if (!cb) return;
@@ -5908,8 +5918,8 @@ function renderCallbackCallScreen() {
   const cb = (db.callbacks || []).find(c => c.id === db.callbackCallActiveId);
   if (!cb) { db.callbackCallActiveId = null; renderRoute(); return; }
 
-  const pipeline = db.pipelines.find(p => p.id === cb.sourcePipelineId);
-  const outcomes = pipeline ? pipeline.outcomes : defaultOutcomesList();
+  const pipeline = callbackPipeline(cb);
+  const outcomes = pipeline ? pipeline.outcomes : CALLBACK_FALLBACK_OUTCOMES;
 
   const attemptNum = (cb.inCallAttempts || 0) + 1;
   const retryBannerHtml = cb.inCallRetryPending ? `
@@ -5928,7 +5938,7 @@ function renderCallbackCallScreen() {
     <div class="session-screen">
       <div class="session-topbar">
         <button id="btnExitCallbackCall" class="btn-danger-ghost">■ Esci</button>
-        <div class="session-pipeline-name">📞 Richiamo${pipeline ? ' — ' + escapeHtml(pipeline.name) : ''}</div>
+        <div class="session-pipeline-name">📞 ${cb.chattingLeadId ? 'Chatting' : 'Richiamo'}${pipeline ? ' — ' + escapeHtml(pipeline.name) : ''}</div>
         <button id="btnRemoveCallbackCall" class="btn-ghost" title="Togli dai da richiamare">🗑 Togli</button>
       </div>
       <div class="session-body">
@@ -5996,8 +6006,8 @@ function renderCallbackCallScreen() {
 function logCallbackCall(outcomeId) {
   const cb = (db.callbacks || []).find(c => c.id === db.callbackCallActiveId);
   if (!cb) return;
-  const pipeline = db.pipelines.find(p => p.id === cb.sourcePipelineId);
-  const outcomes = pipeline ? pipeline.outcomes : defaultOutcomesList();
+  const pipeline = callbackPipeline(cb);
+  const outcomes = pipeline ? pipeline.outcomes : CALLBACK_FALLBACK_OUTCOMES;
   const outcome = outcomes.find(o => o.id === outcomeId);
   if (!outcome) return;
 
@@ -6021,9 +6031,11 @@ function logCallbackCall(outcomeId) {
     isNoAnswer: !!outcome.isNoAnswer,
     isSecondAttempt: isRetryAttempt,
     groupId: cb.inCallGroupId,
-    isCallbackCall: true
+    [cb.chattingLeadId ? 'isChattingCall' : 'isCallbackCall']: true
   };
-  appendCallbackCallToSession(callRecord);
+  // Fissata in Chatting: conta come chiamata di Chatting (Simone, 22/12).
+  if (cb.chattingLeadId) appendCallToAutoSession('chatting-auto', 'Chatting', callRecord);
+  else appendCallbackCallToSession(callRecord);
 
   cb.callCount = (cb.callCount || 0) + 1;
   cb.lastCalledAt = callRecord.timestamp;
@@ -6131,7 +6143,7 @@ function openCallbackModal(opts) {
   const defaultWhen = computeQuickCallbackTime('1h');
 
   openModal(`
-    <h3>${isReschedule ? 'Richiama più tardi' : 'Da richiamare'}</h3>
+    <h3>${escapeHtml(opts.title || (isReschedule ? 'Richiama più tardi' : 'Da richiamare'))}</h3>
     <p class="text-dim" style="font-size:0.85rem;">Quando vuoi essere ricordato di richiamare questo lead?</p>
     ${!isReschedule ? `
     <label class="field">Nome lead<input type="text" id="cbName" placeholder="Nome e cognome" value="${escapeHtml(opts.prefillName || '')}" autofocus></label>
@@ -6229,6 +6241,7 @@ function openCallbackModal(opts) {
         sourcePipelineName: opts.sourcePipelineName || '',
         sourceSessionId: opts.sourceSessionId || null,
         sourceCallId: opts.sourceCallId || null,
+        chattingLeadId: opts.chattingLeadId || null, // fissato in Chatting (chatting.js)
         status: 'pending',
         callCount: 0,
         lastCalledAt: null,
@@ -6401,7 +6414,7 @@ function refreshCallbackNotifications() {
         <span class="cb-notify-ico" aria-hidden="true">${taskIconSvg('phone')}</span>
         <span class="cb-notify-main">
           <span class="cb-notify-title">Richiama <strong>${escapeHtml(cb.leadName || '(senza nome)')}</strong> adesso</span>
-          <span class="cb-notify-sub">ore ${fmtTime(cb.scheduledAt)}</span>
+          <span class="cb-notify-sub">ore ${fmtTime(cb.scheduledAt)}${cb.chattingLeadId ? ' · Chatting' : ''}</span>
         </span>
       </button>
       <button type="button" class="cb-notify-close" data-cb-notify-close="${cb.id}" aria-label="Chiudi la notifica" title="Chiudi">×</button>
