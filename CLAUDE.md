@@ -357,3 +357,30 @@ Per gli screenshot da mandare a Simone: viewport 1440×900, salva PNG fuori dal 
 - Fatto: restyling (ottobre 2026): barra laterale, Dashboard con Task e Prossimi pagamenti, checklist in chiamata e in conferma, notifiche dei richiami, guida colori.
 - Chiavi Supabase: nel codice solo la chiave pubblica (anon) con le regole RLS attive. La chiave `service_role` mai nel repo.
 - Dopo il database: **gestione appuntamenti del venditore via chat** (Simone scrive cosa è successo, Claude aggiorna esito, nota, follow-up, calendario e promemoria). Dettagli e domande aperte nel file di passaggio.
+
+---
+
+## 11. Decisioni prese in chat (novembre-dicembre 2026)
+
+Scelte già nel codice, scritte qui perché la prossima chat sappia che le ha decise Simone. Prima di cambiarle, chiedi.
+
+**Notifiche**
+- Task senza ora: la notifica parte dalla mezzanotte del giorno dopo (quando diventa rossa). Con l'ora: dal minuto dopo (14:00 → 14:01).
+- Link 15 minuti prima: solo appuntamenti **Setter di oggi**, da confermare o confermati 24h. Ognuno vede solo gli appuntamenti del suo account (un appuntamento messo da Simone non avvisa Hamza).
+- Tutte le notifiche funzionano solo con il tool aperto in una scheda.
+
+**Squilli**
+- Da richiamare: 3 squilli. **Round Conferme resta a 2** (non è stato chiesto di cambiarlo).
+
+**Lead nuovo / Lead vecchio**
+- Finito un lead, il selettore torna su "Lead nuovo" (se ti dimentichi, conta come nuovo). Simone può chiedere che resti su "Vecchio": non l'ha ancora deciso.
+
+**Hamza e il repo**
+- Per farlo lavorare sul repo con il suo Claude: collaboratore su GitHub (Settings → Collaborators), `main` protetto con "Require a pull request before merging", lui lavora su branch e apre pull request, l'ok lo dà Simone.
+- A Hamza **mai** la chiave `SUPABASE_SERVICE_KEY` né il backup di Simone: prova con `tools/dati-finti.js`.
+- Una sezione di CLAUDE.md dedicata al Claude di Hamza: Simone ha detto "per ora no".
+
+**Il tool di Hamza (progetto suo, non questo repo)**
+- Hamza ha fatto un tool suo con Vercel + Supabase, ma con un framework che legge le chiavi dalle Environment Variables di Vercel **solo durante la build**. Problema avuto: "database non collegato" perché la versione Production era stata costruita prima delle chiavi.
+- Soluzione: Redeploy della riga **Production** (senza build cache); controllare che le variabili valgano per Production e che i nomi siano quelli che l'app legge (`VITE_...` per Vite, `NEXT_PUBLIC_...` per Next.js). Nelle variabili pubbliche mai la chiave service_role.
+- Differenza col nostro: qui niente build, URL e chiave anon sono scritti in `supabase-config.js`, quindi il problema non può succedere.
