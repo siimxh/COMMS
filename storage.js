@@ -58,6 +58,7 @@ function defaultSettings() {
     themeMode: 'light',    // 'light' | 'dark'
     textSize: 'normal',    // 'normal' | 'large'
     venditoreOn: true, // interruttore "Parte Venditore" in 👤 Account (Oggi, tab Venditore, obiettivi venditore)
+    chattingOn: false, // interruttore "Chatting" in 👤 Account (chatting.js): spento di default
     toggles: {
       animatedNumbers: false // "Numeri che contano" (unico effetto rimasto in 🎨)
     }
@@ -93,6 +94,7 @@ function migrateSettings(saved) {
   if (ACCENT_KEYS.indexOf(out.accent) === -1 || (out.accent === 'custom' && !out.accentCustom)) out.accent = 'arancione';
   if (out.textSize !== 'large') out.textSize = 'normal';
   out.venditoreOn = out.venditoreOn !== false;
+  out.chattingOn = out.chattingOn === true;
   const oldToggles = (src.toggles && typeof src.toggles === 'object') ? src.toggles : {};
   out.toggles = { animatedNumbers: oldToggles.animatedNumbers === true };
   OLD_SETTINGS_KEYS.forEach(k => { delete out[k]; });
@@ -169,7 +171,10 @@ function defaultData() {
     // Vanno nella riga "stato" online come tutto il resto (vedi cloud-sync.js dbToState).
     // { id, text, role: 'setter'|'venditore', dueDate: 'YYYY-MM-DD', dueTime: 'HH:MM'|'',
     //   createdAt (ISO), doneAt (ISO o null) }
-    tasks: []
+    tasks: [],
+
+    // --- Lead dell'ala Chatting (Simone, 22/12): vedi in testa a chatting.js.
+    chattingLeads: []
   };
 }
 
@@ -337,6 +342,7 @@ function mergeWithDefaults(parsed) {
   out.callbackCallActiveId = parsed.callbackCallActiveId || null;
   // Task da fare: i dati salvati prima del restyling non le hanno (vedi defaultData).
   out.tasks = Array.isArray(parsed.tasks) ? parsed.tasks : [];
+  out.chattingLeads = Array.isArray(parsed.chattingLeads) ? parsed.chattingLeads : [];
 
   out.confirmRoundActive = !!parsed.confirmRoundActive;
   out.confirmRoundCurrentApptId = parsed.confirmRoundCurrentApptId || null;

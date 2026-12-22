@@ -315,6 +315,7 @@ function renderRoute() {
 
   // Parte Venditore (lead.js): spenta = spariscono la voce Venditore e le sue pagine.
   LeadCRM.applyNav();
+  Chatting.applyNav();
   const venditoreOn = LeadCRM.isOn();
   let parts = (location.hash || '#/dashboard').replace('#/', '').split('/');
   let route = parts[0] || 'dashboard';
@@ -324,6 +325,7 @@ function renderRoute() {
     try { history.replaceState(null, '', '#/' + route); } catch (e) { /* solo l'indirizzo, la pagina va lo stesso */ }
   }
   if (!venditoreOn && isVenditoreRouteName(route)) route = 'dashboard';
+  if (route === 'chatting' && !Chatting.isOn()) route = 'dashboard';
 
   // Sezione e tab attive (barra laterale + tab in alto).
   let section = 'dashboard';
@@ -343,6 +345,8 @@ function renderRoute() {
     uiState.venditoreTab = tab;
   } else if (route === 'impostazioni') {
     section = 'impostazioni';
+  } else if (route === 'chatting') {
+    section = 'chatting';
   }
   updateSidebarActive(section);
   renderPageBar(section, tab);
@@ -353,6 +357,8 @@ function renderRoute() {
   else if (section === 'setting') renderSettingPage();
   else if (route === 'lead' && parts[1]) LeadCRM.renderLead(parts[1]);
   else if (section === 'venditore') renderVenditorePage();
+  else if (route === 'chatting' && parts[1]) Chatting.renderLead(parts[1]);
+  else if (route === 'chatting') Chatting.renderPage();
   else if (route === 'impostazioni') renderBuilderPage();
   else renderDashboard();
 
@@ -377,7 +383,7 @@ function updateSidebarActive(section) {
 
 /** Barra in cima alla pagina: titolo della sezione + tab centrate (Setting / Venditore). */
 function renderPageBar(section, tab) {
-  const titles = { dashboard: 'Dashboard', setting: 'Setting', venditore: 'Venditore', impostazioni: 'Aspetto' };
+  const titles = { dashboard: 'Dashboard', setting: 'Setting', venditore: 'Venditore', chatting: 'Chatting', impostazioni: 'Aspetto' };
   const titleEl = document.getElementById('pageTitle');
   if (titleEl) titleEl.textContent = titles[section] || 'Dashboard';
   // "+ Task": il pulsante nero della Dashboard (uno solo per vista).
@@ -6388,6 +6394,7 @@ function refreshCallbackNotifications() {
   const dueTasks = dueTaskNotifications();
   const dueLinks = dueLinkNotifications();
   const root = callbackNotifyRoot();
+  Chatting.tick();
   const html = due.map(cb => `
     <div class="cb-notify" data-cb-notify-card="${cb.id}" role="group" aria-label="Richiamo">
       <button type="button" class="cb-notify-open" data-cb-notify="${cb.id}" title="Apri la richiamata">
@@ -6417,7 +6424,7 @@ function refreshCallbackNotifications() {
         </span>
       </button>
       <button type="button" class="cb-notify-close" data-task-notify-close="${t.id}" aria-label="Chiudi la notifica" title="Chiudi">×</button>
-    </div>`).join('');
+    </div>`).join('') + Chatting.notificationsHtml();
   if (root.dataset.html !== html) { root.innerHTML = html; root.dataset.html = html; }
   showSystemCallbackNotifications(due);
   showSystemTaskNotifications(dueTasks);
@@ -6482,6 +6489,7 @@ function openCallbackFromNotification(cbId) {
 }
 
 function onCallbackNotifyClick(e) {
+  if (Chatting.onNotifyClick(e)) return;
   const lSent = e.target.closest('[data-link-sent]');
   const lClose = e.target.closest('[data-link-notify-close]');
   if (lSent || lClose) {
@@ -6544,7 +6552,7 @@ function accountNotifyHtml() {
     <div class="account-notify">
       <div>
         <div class="account-notify-title">🔔 Notifiche di sistema</div>
-        <div class="text-dim account-notify-sub">Avvisano all'ora dei Da richiamare, delle task scadute e del link da mandare 15 minuti prima degli appuntamenti, anche se stai guardando un'altra finestra. Solo con il tool aperto in una scheda.</div>
+        <div class="text-dim account-notify-sub">Avvisano all'ora dei Da richiamare, delle task scadute, dei follow-up di Chatting e del link da mandare 15 minuti prima degli appuntamenti, anche se stai guardando un'altra finestra. Solo con il tool aperto in una scheda.</div>
       </div>
       <div class="account-notify-state" id="accountNotifyState">${systemNotifyStateHtml()}</div>
     </div>`;
@@ -7447,7 +7455,7 @@ function openAccountModal() {
     <h3>Account</h3>
     <p>Sei entrato come <strong>${escapeHtml(email)}</strong>.</p>
     <p class="text-dim" style="font-size:0.85rem;">I dati sono salvati online e anche in questo browser.</p>
-    <div class="lead-modal">${LeadCRM.accountToggleHtml()}</div>
+    <div class="lead-modal">${LeadCRM.accountToggleHtml()}${Chatting.accountToggleHtml()}</div>
     ${accountNotifyHtml()}
     <div class="account-tools">
       <button class="btn-ghost" id="btnAccountBuilder">🎨 Aspetto e opzioni</button>
@@ -7464,6 +7472,7 @@ function openAccountModal() {
   `);
   modalRoot.querySelectorAll('[data-close-modal]').forEach(b => b.addEventListener('click', closeModal));
   LeadCRM.wireAccountToggle();
+  Chatting.wireAccountToggle();
   wireAccountNotify();
   document.getElementById('btnAccountBuilder').addEventListener('click', () => { closeModal(); location.hash = '#/impostazioni'; });
   document.getElementById('btnExport').addEventListener('click', () => exportData());

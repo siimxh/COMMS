@@ -8,7 +8,7 @@ Leggi tutto prima di toccare il codice. Le regole in fondo ("Regole che non si r
 
 Web app statica (HTML + CSS + JavaScript puro, niente build, niente backend, niente dipendenze npm) per chi fa chiamate di vendita in un'agenzia per centri estetici.
 
-Due ruoli, nello stesso tool:
+Due ruoli, nello stesso tool (più l'ala **Chatting**, solo per Hamza, spenta di default):
 
 - **Setter**: chiama i lead in sessioni, fissa appuntamenti, fa il giro di conferme del giorno prima.
 - **Venditore** (closer): gestisce gli appuntamenti ricevuti, lo stato della trattativa, incassi e rate.
@@ -18,7 +18,7 @@ Utenti: Simone (proprietario del tool, fa setter e venditore) e Hamza (collega s
 - Repo: `siimxh/COMMS` (prima `siimxh/CRM-SETTER-VENDITORE`: GitHub reindirizza il nome vecchio), branch `main`. Se `git remote -v` mostra ancora il nome vecchio funziona lo stesso; per aggiornarlo: `git remote set-url origin https://github.com/siimxh/COMMS`.
 - **Versione in uso**: https://comms-wine.vercel.app — login + database Supabase. Vercel (progetto "comms", piano Hobby) pubblica il branch `main`: push su `main` = online in 1-2 minuti.
 - C'è **una sola versione del codice**: `main`. Il branch `supabase` (cantiere del login) è fermo e non si usa più.
-- GitHub Pages pubblica anche lui `main` (stesso login, stessi dati). Col repo rinominato l'indirizzo diventa https://siimxh.github.io/COMMS/ (**da verificare**: GitHub Pages non reindirizza il nome vecchio). Nessuno lo usa: il link da dare è quello di Vercel.
+- GitHub Pages pubblica anche lui `main` (stesso login, stessi dati). Col repo rinominato l'indirizzo è https://siimxh.github.io/COMMS/ (verificato il 22/12; GitHub Pages non reindirizza il nome vecchio). Nessuno lo usa: il link da dare è quello di Vercel.
 - `siimxh/TRACKER-OUTBOUND` è una versione vecchia: non toccarla.
 - Il repo è **pubblico**: niente dati dei lead, indirizzi email o dati personali nei file.
 
@@ -85,17 +85,18 @@ Si toccano solo "Simo Privato" (personale) e "Calendario Simone" (delicato: lo v
 
 ## 3. File
 
-Ordine di caricamento in `index.html`: `storage.js` → `utils.js` → `supabase-config.js` → `cloud-sync.js` → `lead.js` → `app.js`. Tutto è globale (niente moduli): una funzione di `utils.js` si usa direttamente in `app.js`.
+Ordine di caricamento in `index.html`: `storage.js` → `utils.js` → `supabase-config.js` → `cloud-sync.js` → `lead.js` → `chatting.js` → `app.js`. Tutto è globale (niente moduli): una funzione di `utils.js` si usa direttamente in `app.js`.
 
 | File | Cosa contiene |
 |---|---|
-| `index.html` | Guscio della pagina: barra laterale `#sidebar` (Dashboard / Setting / Venditore; in basso 👤 Account, 🎨 Aspetto, Esci; « la comprime, sotto 900 px è un menu a scomparsa ☰), barra della pagina `#pageBar` (titolo, tab `#pageTabs`, "Salvato", "+ Nuova sessione", "+ Task" solo in Dashboard), contenitore `#app` |
+| `index.html` | Guscio della pagina: barra laterale `#sidebar` (Dashboard / Setting / Venditore / Chatting se acceso; in basso 👤 Account, 🎨 Aspetto, Esci; « la comprime, sotto 900 px è un menu a scomparsa ☰), barra della pagina `#pageBar` (titolo, tab `#pageTabs`, "Salvato", "+ Nuova sessione", "+ Task" solo in Dashboard), contenitore `#app` |
 | `storage.js` | Chiave localStorage, `defaultData()`, esiti di default, `CHECKLIST_ITEMS` + `checklistPctOf`, migrazioni (`migrateAppointment`, `migrateSettings`, `mergeWithDefaults`) |
 | `utils.js` | Date e periodi, statistiche (`computeStats`, `computeFunnelValues`, `computeSetterStats`, `computeVenditoreStats`, `computeCallTypeStats`), commissioni, pace |
 | `supabase-config.js` | URL e chiave pubblica (anon) di Supabase |
 | `cloud-sync.js` | Login e salvataggio sul database Supabase (senza librerie: fetch diretto alle API) |
 | `supabase/schema.sql` | Tabelle (anche `lead`), regole RLS, foto notturna, storico modifiche. Si lancia dal SQL Editor di Supabase (si può rilanciare: crea solo quello che manca) |
 | `lead.js` | Parte Venditore a lead: righe Venditore delle Task in Dashboard ("da esitare"), lista Lead, scheda lead, ⋯ degli appuntamenti, numeri dei lead. Tutto dentro `LeadCRM` |
+| `chatting.js` | Ala Chatting: pipeline dei lead in chat (colonne e lista), scheda con note, follow-up ogni 48 ore. Tutto dentro `Chatting` |
 | `app.js` | Tutta l'interfaccia: routing, render, eventi, modali (~6.800 righe) |
 | `style.css` | Stile. In testa i token della guida colori (`--accent-100..500`, `--neutral-0..900`, `--success`, `--danger`, raggi); i nomi vecchi (`--accent`, `--bg`...) puntano ai token. Niente colori scritti a mano nei componenti |
 | `aggiornamenti/` | Screenshot delle mail a Hamza, una cartella per rilascio |
@@ -120,6 +121,7 @@ Cerca per nome funzione (`grep -n "function nome"`), i numeri di riga cambiano.
   - `#/dashboard` (pagina d'apertura)
   - Setting: `#/setting-appuntamenti`, `#/sessioni` (dettaglio: `#/sessioni/<id>`), `#/setting-statistiche` (tab Stats)
   - Venditore: `#/venditore-lead` (scheda: `#/lead/<id>`), `#/venditore-statistiche`
+  - Chatting: `#/chatting` (scheda: `#/chatting/<id>`), solo con l'interruttore acceso
   - 🎨 Aspetto: `#/impostazioni`
   - Route vecchie → `ROUTE_REDIRECTS`: `#/oggi` → Dashboard, `#/venditore-appuntamenti` e `#/venditore-tabella` → Lead. La pagina Oggi e la tabella Appuntamenti Venditore non esistono più.
   - Cambiando route si torna in cima alla pagina (`lastRenderedRouteKey`).
@@ -197,6 +199,13 @@ Cerca per nome funzione (`grep -n "function nome"`), i numeri di riga cambiano.
 - Soldi: la scheda Pagamenti scrive sull'ultimo appuntamento chiuso del lead, o su quello scelto (tasto € o tendina se ce n'è più di uno). Stesse regole di commissione.
 - Interruttore `db.settings.venditoreOn` in 👤 Account: spento nasconde la voce Venditore, le righe Venditore delle Task e dei Prossimi pagamenti e le ciambelle Venditore.
 
+**Chatting (chatting.js, Simone 22/12)**
+- La usa solo Hamza. Interruttore `db.settings.chattingOn` in 👤 Account, **spento di default**; spento nasconde voce, pagine e notifiche, i dati restano.
+- Passi (`STAGES`, gli id non si cambiano): Primo messaggio, Attesa risposta, Follow-up 1, 2, 3, In conversazione, Scartato, Appuntamento fissato. Cambio di passo sempre da `moveTo` (trascinamento, tendina, scheda).
+- Vista Colonne o Lista (localStorage `comms_chattingVista`); colonne chiudibili (`comms_chattingColonneChiuse`). Trascinamento con eventi pointer: mouse subito, dito tenendo premuto 300 ms.
+- Follow-up 1, 2 e 3: 48 ore esatte da `stageAt` (`isDue`). Scaduto = scheda rossa, numero nella barra laterale, notifica nella pila dei Da richiamare (X = `dismissedAt`, di sistema una volta = `notifiedAt`). Più di 3 insieme: le altre in una notifica sola. Dopo Follow-up 3 dice "Giro finito". Scartato = morto.
+- Appuntamento fissato: chiede giorno e ora e crea un appuntamento Setter normale (`apt.chattingLeadId`, `lead.appointmentId`); da lì valgono le regole Setter. Riportato indietro, l'appuntamento resta in Setting; se è ancora in piedi non se ne crea un doppione.
+
 **Dati**
 - `exportData` / `importData` (backup .json). Importa sostituisce tutto anche online.
 
@@ -232,7 +241,8 @@ Dove viene salvato (vedi `cloud-sync.js`):
 - `callbacks[]`: i "Da richiamare" (+ `notifiedAt`, `dismissedAt` per le notifiche).
 - `recoveryRound[]`: i lead del Round Recupero.
 - `tasks[]`: task scritte a mano con "+ Task" `{ id, text, role, dueDate, dueTime, createdAt, doneAt }`. Fatte = `doneAt`, non si cancellano.
-- `goals`, `settings` (`accent`, `accentCustom`, `themeMode`, `textSize`, `venditoreOn`, `toggles.animatedNumbers`), `callRecordings[]`.
+- `chattingLeads[]`: lead di Chatting `{ id, igName, source, sourceOther, phone, stage, stageAt, createdAt, updatedAt, notes[], appointmentId, dismissedAt, notifiedAt }`, nella riga `stato`.
+- `goals`, `settings` (`accent`, `accentCustom`, `themeMode`, `textSize`, `venditoreOn`, `chattingOn`, `toggles.animatedNumbers`), `callRecordings[]`.
 - Campi nuovi globali vanno in `defaultData()` e `mergeWithDefaults()` (finiscono nella riga `stato`). Campi nuovi di appuntamenti e sessioni passano online da soli (`extra` / `calls` in cloud-sync.js).
 
 **Date**: gli input `datetime-local` salvano stringhe locali senza fuso (`2026-10-14T15:30`). Per i valori di default usa sempre `localDateTimeValue(new Date())` e `dateInputValue(new Date())` (utils.js). **Mai** `toISOString().slice(...)`: dà l'ora UTC, 2 ore indietro in Italia (bug corretto il 13/10).

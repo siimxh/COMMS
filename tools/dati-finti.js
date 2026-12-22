@@ -396,4 +396,20 @@ db.callbacks.push(callback(person(), local(TODAY, '18:00'), TODAY));
 db.callbacks.push(callback(person(), local(addDays(TODAY, 1), '10:00'), TODAY));
 db.callbacks.push(callback(person(), local(addDays(TODAY, 5), '16:00'), TODAY));
 
+/* ---------- Chatting (acceso nei dati finti, nel tool è spento di default) ---------- */
+db.settings = Object.assign({}, db.settings, { chattingOn: true });
+db.chattingLeads = [
+  // nome, passo, giorni fa in cui è entrato nel passo, fonte, altro
+  ['@prova.estetica', 'primo_messaggio', 0, 'Nuovo follower'], ['@centro.finto', 'primo_messaggio', 1, 'Like a reel/post'],
+  ['@beauty.esempio', 'attesa', 1, "Like a un'inserzione"],
+  ['@fu.scaduto', 'fu1', 3, 'Commento a post/inserzione'], ['@fu.in.corso', 'fu1', 1, 'Nuovo follower'],
+  ['@fu.due', 'fu2', 4, ''], ['@fu.tre', 'fu3', 5, 'Altro', 'Passaparola'],
+  ['@in.chat', 'conversazione', 2, 'Like a reel/post'], ['@scartato.finto', 'scartato', 9, 'Nuovo follower']
+].map(([igName, stage, ago, source, sourceOther]) => ({
+  id: uid('chat'), igName, source, sourceOther: sourceOther || '', phone: '', stage,
+  stageAt: iso(addDays(TODAY, -ago), '10:00'), createdAt: iso(addDays(TODAY, -ago - 2), '10:00'), updatedAt: iso(addDays(TODAY, -ago), '10:00'),
+  notes: stage === 'conversazione' ? [{ id: uid('nota'), text: 'Chiede informazioni sui prezzi', createdAt: iso(addDays(TODAY, -1), '12:00') }] : [],
+  appointmentId: null, dismissedAt: null, notifiedAt: null
+}));
+
 process.stdout.write(JSON.stringify(db, null, 2) + '\n');
