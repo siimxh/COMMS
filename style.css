@@ -2798,3 +2798,4 @@ body.ch-dragging .cb-notify { pointer-events: none; opacity: 0.4; }
 .ch-replied { padding: 2px 8px; border-radius: var(--radius-pill); background: var(--success-bg, var(--neutral-100)); color: var(--success); font-weight: 600; white-space: nowrap; }
 .ch-funnel td:nth-child(3), .ch-funnel th:nth-child(3) { padding-left: 24px; }
 @media (max-width: 700px) { .call-types .simple-table th, .call-types .simple-table td { padding-left: 4px; padding-right: 4px; } .ch-funnel td:nth-child(3), .ch-funnel th:nth-child(3) { padding-left: 12px; } }
+.ch-phase { color: var(--neutral-900); font-weight: 600; }

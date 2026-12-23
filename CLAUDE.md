@@ -207,6 +207,7 @@ Cerca per nome funzione (`grep -n "function nome"`), i numeri di riga cambiano.
 - Attesa risposta, Follow-up 1, 2 e 3: 48 ore esatte da `stageAt` (`dueMs`, `isDue`); se scade di domenica slitta a lunedì alle 10:00. Scaduto = scheda rossa, numero nella barra laterale, notifica nella pila dei Da richiamare (X = `dismissedAt`, di sistema una volta = `notifiedAt`). Più di 3 insieme: le altre in una notifica sola. Dopo Follow-up 3 dice "Giro finito". Scartato = morto.
 - Appuntamento fissato **non è un appuntamento vero**: è la chiamata di setting. Chiede giorno e ora (`openWhenModal`) e crea un Da richiamare (`cb.chattingLeadId`, `lead.callbackId`). "Chiama" apre la schermata della richiamata con gli esiti classici; la chiamata conta come tipo "Chatting" (`isChattingCall`; senza sessione aperta va nella sessione automatica "Chatting"). Spostato o eliminato il lead, il richiamo non ancora fatto sparisce. Senza data (importati): "Metti giorno e ora" nella scheda.
 - Ha risposto (`hasReplied`, `lead.replied`; Simone 22/12): da quando un lead entra in In conversazione ha risposto per sempre, anche se torna in Follow-up 1, 2, 3 (etichetta "Ha risposto") o finisce scartato. Si corregge dalla scheda. Uno scartato mai passato da In conversazione non ha risposto (tranne gli importati).
+- Fase conversazione (`CONV_PHASES`, `lead.convPhase`, richiesta di Hamza 23/12): tendina nella scheda, si vede con 💬 su card e righe. Non sposta il lead e non tocca le 48 ore. Ogni fase tranne "Non mi ha ancora risposto" segna "ha risposto"; "Call fissata" apre giorno e ora e porta in Appuntamento fissato (lì la fase è sempre quella). Non interessata / fuori target stanno nei motivi dello scarto.
 - Stats (`renderStats`, `chattingStats`): stesso periodo delle altre pagine, per data di ingresso. Funnel (contattate, hanno risposto, interessate senza call = hanno risposto e non sono scartate né con call, call fissate, scartate con il motivo messo in scheda) e tabella per fonte.
 - Data di ingresso a mezzanotte esatta = importata da un foglio senza ora: si mostra solo il giorno.
 
@@ -245,7 +246,7 @@ Dove viene salvato (vedi `cloud-sync.js`):
 - `callbacks[]`: i "Da richiamare" (+ `notifiedAt`, `dismissedAt` per le notifiche).
 - `recoveryRound[]`: i lead del Round Recupero.
 - `tasks[]`: task scritte a mano con "+ Task" `{ id, text, role, dueDate, dueTime, createdAt, doneAt }`. Fatte = `doneAt`, non si cancellano.
-- `chattingLeads[]`: lead di Chatting `{ id, igName, source, sourceOther, phone, stage, stageAt, createdAt, updatedAt, notes[], callbackId, dismissedAt, notifiedAt, replied?, discardReason? }`, nella riga `stato`.
+- `chattingLeads[]`: lead di Chatting `{ id, igName, source, sourceOther, phone, stage, stageAt, createdAt, updatedAt, notes[], callbackId, dismissedAt, notifiedAt, replied?, discardReason?, convPhase? }`, nella riga `stato`.
 - `goals`, `settings` (`accent`, `accentCustom`, `themeMode`, `textSize`, `venditoreOn`, `chattingOn`, `toggles.animatedNumbers`), `callRecordings[]`.
 - Campi nuovi globali vanno in `defaultData()` e `mergeWithDefaults()` (finiscono nella riga `stato`). Campi nuovi di appuntamenti e sessioni passano online da soli (`extra` / `calls` in cloud-sync.js).
 

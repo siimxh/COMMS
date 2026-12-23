@@ -15,11 +15,14 @@
  *   Tolto da questo passo, il richiamo non ancora fatto sparisce.
  * - Ha risposto (l.replied): da quando entra in "In conversazione" il lead è uno che ha risposto, e
  *   lo resta anche se torna in Follow-up 1, 2, 3 o in Attesa. Si corregge a mano dalla scheda.
+ * - Fase conversazione (l.convPhase, richiesta di Hamza 23/12): a che punto è la chat, in ogni passo.
+ *   Non sposta il lead e non tocca le 48 ore. Ogni fase tranne "Non mi ha ancora risposto" segna
+ *   "ha risposto". "Call fissata" non si sceglie: è il passo Appuntamento fissato (chiede l'ora).
  * - Stats (renderStats): vedi chattingStats.
  *
  * Dati: db.chattingLeads[] = { id, igName, source, sourceOther, phone, stage, stageAt, createdAt,
  *   updatedAt, notes: [{ id, text, createdAt, editedAt? }], callbackId, dismissedAt, notifiedAt,
- *   replied? (true/false), discardReason? (DISCARD_REASONS) }.
+ *   replied? (true/false), discardReason? (DISCARD_REASONS), convPhase? (CONV_PHASES) }.
  * Stanno nella riga "stato" online e si uniscono voce per voce (cloud-sync.js).
  *
  * Come lead.js: tutto dentro Chatting, usa le funzioni globali e si carica prima di app.js.
@@ -39,6 +42,18 @@ const Chatting = (function () {
   const SOURCES = ['Nuovo follower', 'Like a reel/post', "Like a un'inserzione", 'Commento a post/inserzione', 'Altro'];
   const REPLIED_STAGES = ['conversazione', 'appuntamento'];
   const DISCARD_REASONS = [['non_titolare', 'Non titolare', 'non titolari'], ['non_interessata', 'Non interessata', 'non interessate'], ['altro', 'Altro', 'altro motivo']];
+  const CONV_PHASES = [ // id salvati nei dati: non si cambiano
+    ['non_risposto', 'Non mi ha ancora risposto'],
+    ['risposto', 'Ha risposto'],
+    ['parlando', 'Ci sto parlando'],
+    ['parlando_fu', 'Ci sto parlando in follow-up'],
+    ['centro', 'Ha un centro'],
+    ['quanti_clienti', 'Chiesto quanti clienti'],
+    ['telefonata', 'Proposta telefonata'],
+    ['numero', 'Numero lasciato'],
+    ['no_numero', 'Non mi lascia il numero'],
+    ['call_fissata', 'Call fissata']
+  ];
   const TIMED_STAGES = ['attesa', 'fu1', 'fu2', 'fu3'];
   const FU_MS = 48 * 3600000;
   const VIEW_KEY = 'comms_chattingVista';
@@ -246,10 +261,23 @@ const Chatting = (function () {
   }
   const notesCountHtml = l => (l.notes || []).length ? `<span class="ch-notes-n" title="Note">📒 ${l.notes.length}</span>` : '';
   const repliedHtml = l => TIMED_STAGES.includes(l.stage) && hasReplied(l) ? '<span class="ch-replied">Ha risposto</span>' : '';
+  const phaseOf = l => l.stage === 'appuntamento' ? 'call_fissata' : (l.convPhase || '');
+  const phaseLabel = l => (CONV_PHASES.find(([k]) => k === phaseOf(l)) || [])[1] || '';
+  const phaseHtml = l => l.stage !== 'appuntamento' && phaseLabel(l) ? `<span class="ch-phase" title="Fase conversazione">💬 ${esc(phaseLabel(l))}</span>` : '';
+  /** Scelta della fase dalla scheda. "Call fissata" passa da Appuntamento fissato: serve giorno e ora. */
+  function setPhase(l, phase, onDone) {
+    if (!l) return;
+    if (phase === 'call_fissata') { moveTo(l, 'appuntamento', onDone); return; }
+    l.convPhase = phase || null;
+    if (phase && phase !== 'non_risposto') l.replied = true;
+    l.updatedAt = new Date().toISOString();
+    persist();
+    onDone();
+  }
   const isLate = l => isDue(l) ? 'is-due' : '';
 
   function cardHtml(l) {
-    const foot = followUpHtml(l) + repliedHtml(l) + apptLineHtml(l) + notesCountHtml(l);
+    const foot = followUpHtml(l) + repliedHtml(l) + phaseHtml(l) + apptLineHtml(l) + notesCountHtml(l);
     return `
       <article class="ch-card ${isLate(l)}" data-ch-lead="${l.id}">
         <button type="button" class="ch-name" data-ch-open="${l.id}">${esc(nameOf(l))}</button>
@@ -292,7 +320,7 @@ const Chatting = (function () {
     return `
       <div class="ch-row ${isLate(l)}" data-ch-lead="${l.id}">
         <button type="button" class="ch-name" data-ch-open="${l.id}">${esc(nameOf(l))}</button>
-        <span class="ch-row-foot">${followUpHtml(l)}${repliedHtml(l)}${apptLineHtml(l)}${notesCountHtml(l)}</span>
+        <span class="ch-row-foot">${followUpHtml(l)}${repliedHtml(l)}${phaseHtml(l)}${apptLineHtml(l)}${notesCountHtml(l)}</span>
         <span class="ch-meta">${esc(sourceOf(l) || '—')}</span>
         <span class="ch-meta">${esc(entryText(l))}</span>
         <select class="setter-status-select" data-ch-stage="${l.id}" aria-label="Passo di ${esc(nameOf(l))}">${stageOptions(l)}</select>
@@ -449,6 +477,9 @@ const Chatting = (function () {
           <h2 class="ch-title">${esc(nameOf(l))}</h2>
           <div class="ch-foot">${followUpHtml(l)}</div>
           <label class="field">Passo<select id="chlStage">${stageOptions(l)}</select></label>
+          ${l.stage === 'appuntamento'
+            ? `<div class="field">Fase conversazione<span class="ld-static">${phaseLabel(l)}</span></div>`
+            : `<label class="field">Fase conversazione<select id="chlPhase"><option value="">—</option>${CONV_PHASES.map(([k, label]) => `<option value="${k}" ${phaseOf(l) === k ? 'selected' : ''}>${label}</option>`).join('')}</select></label>`}
           ${REPLIED_STAGES.includes(l.stage) ? '' : `<label class="field">Ha risposto?<select id="chlReplied"><option value="">No</option><option value="1" ${hasReplied(l) ? 'selected' : ''}>Sì</option></select></label>`}
           ${l.stage === 'scartato' ? `<label class="field">Motivo dello scarto (facoltativo)<select id="chlReason"><option value="">—</option>${DISCARD_REASONS.map(([k, label]) => `<option value="${k}" ${l.discardReason === k ? 'selected' : ''}>${label}</option>`).join('')}</select></label>` : ''}
           <label class="field">Nome IG<input type="text" id="chlName" maxlength="120" value="${esc(l.igName || '')}"></label>
@@ -475,6 +506,8 @@ const Chatting = (function () {
       cur[field] = v; cur.updatedAt = new Date().toISOString(); persist();
     };
     document.getElementById('chlStage').addEventListener('change', e => moveTo(byId(id), e.target.value, again));
+    const phaseSel = document.getElementById('chlPhase');
+    if (phaseSel) phaseSel.addEventListener('change', e => setPhase(byId(id), e.target.value, again));
     const repliedSel = document.getElementById('chlReplied');
     if (repliedSel) repliedSel.addEventListener('change', e => save('replied', !!e.target.value));
     const reasonSel = document.getElementById('chlReason');
