@@ -60,6 +60,17 @@ async function api(p) {
   return res.json();
 }
 
+/** Tutte le righe di una tabella, a pagine: Supabase ne manda al massimo 1000 per richiesta
+ * e non avvisa se ne lascia fuori. */
+async function apiAll(p) {
+  const out = [], page = 500;
+  for (let offset = 0; ; offset += page) {
+    const rows = await api(`${p}&order=user_id.asc,id.asc&limit=${page}&offset=${offset}`);
+    out.push(...rows);
+    if (rows.length < page) return out;
+  }
+}
+
 /* Il codice qui sotto gira dentro il contesto con utils.js caricato. */
 function computeSource() {
   return String(function eodForUser(dayKey, sessions, appts, activeSession) {
@@ -133,8 +144,8 @@ function section(title, values, labels) {
   const [users, stato, sessioni, appuntamenti] = await Promise.all([
     api('/auth/v1/admin/users?per_page=200'),
     api('/rest/v1/stato?select=user_id,data'),
-    api('/rest/v1/sessioni?select=*'),
-    api('/rest/v1/appuntamenti?select=*')
+    apiAll('/rest/v1/sessioni?select=*'),
+    apiAll('/rest/v1/appuntamenti?select=*')
   ]);
   const dayLabel = new Date(dayKey + 'T12:00').toLocaleDateString('it-IT', { weekday: 'long', day: '2-digit', month: '2-digit' });
 
