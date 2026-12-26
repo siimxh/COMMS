@@ -147,7 +147,7 @@ function getFilteredSessions(db, range, pipelineId) {
  * univoco (vedi logCallAction/logCallbackCall in app.js); i tentativi immediati di
  * richiamo (isSecondAttempt) riusano lo stesso groupId. Per i lead "Da richiamare"
  * richiamati più tardi (anche in un'altra sessione, es. la sessione automatica
- * "Richiami" del giorno — vedi appendCallbackCallToSession), la chiamata di richiamo
+ * "Richiami" del giorno — vedi appendCallToAutoSession), la chiamata di richiamo
  * riusa lo STESSO groupId del lead originale se il richiamo avviene lo stesso giorno in
  * cui è diventato "da richiamare" (così non si conta un lead in più), oppure riceve un
  * groupId NUOVO se avviene un giorno diverso (conta giustamente come lead del giorno in

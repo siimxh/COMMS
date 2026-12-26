@@ -681,13 +681,11 @@ function renderVenditoreStatistiche() {
  *   1  Conferme degli appuntamenti Setter (getPendingConfirmAppointments, da mezzanotte:
  *      il banner delle 18 resta): una riga sola "N da confermare" (T1).
  *   2  Da richiamare di oggi e scaduti non fatti · "N da recuperare" (Round Recupero,
- *      una riga sola) · azioni dei lead Venditore (oggi + scadute, da esitare, lead senza
- *      prossima azione: LeadCRM.dashboardTaskItems, solo con la parte Venditore accesa).
- *      Le tre stanno nella stessa priorità e si ordinano per scadenza tra loro.
+ *      una riga sola) · appuntamenti Venditore da esitare (LeadCRM.dashboardTaskItems, solo
+ *      con la parte Venditore accesa). Stessa priorità, in ordine di scadenza.
  *   3  Task scritte a mano (db.tasks): restano finché non sono spuntate (doneAt), data
  *      rossa se scadute. Spuntate non si cancellano.
- * Più di 8 righe: prime 8 +
- * "Mostra tutte (N)". Un solo pulsante nero nella vista: "+ Task" in alto a destra. */
+ * Un solo pulsante nero nella vista: "+ Task" in alto a destra. */
 const DASH_TASKS_LIMIT = 6; // righe per blocco prima di "Mostra tutte"
 const DAY_SHORT_IT = ['dom', 'lun', 'mar', 'mer', 'gio', 'ven', 'sab'];
 
@@ -850,7 +848,7 @@ function wireDashboardTasks() {
     persist();
     renderRoute();
   }));
-  // Righe Venditore: scheda lead, Com'è finita?, Fatto, Sposta, Imposta prossima azione (lead.js).
+  // Righe Venditore: scheda lead, "Metti l'esito" (lead.js).
   LeadCRM.wireRowButtons(root);
 }
 
@@ -2041,14 +2039,14 @@ function buildVenditoreAppointmentsReportText(rows, filterLabel) {
     totalCommission += commission;
     if (a.closed) totalChiusi += 1;
 
-    const info = LeadCRM.reportInfo(a); // note e prossima azione stanno nella scheda lead
+    const info = LeadCRM.reportInfo(a); // la nota sta nella scheda lead
 
     lines.push(`${a.clientName || '(senza nome)'} — Venditore`);
     lines.push(`  Data/ora: ${a.scheduledAt ? fmtDateTime(a.scheduledAt) : '—'}`);
     lines.push(`  Stato trattativa: ${stageLabel}`);
     lines.push(`  Cash collected: €${round2(cash)} · Totale venduto: €${round2(sold)}`);
     lines.push(`  Commissione: €${round2(commission)}`);
-    if (info.next) lines.push(`  Prossima azione: ${info.next}`);
+    if (info.inRound) lines.push('  Nel Round Recupero');
     if (info.lastNote) lines.push(`  Ultima nota: ${info.lastNote}`);
     lines.push('');
   });
@@ -2936,20 +2934,11 @@ const RECOVERY_CALL_LABELS = {
 function logRecoveryCall(lead, outcome) {
   const def = RECOVERY_CALL_LABELS[outcome];
   if (!def) return;
-  const todayKey = dateInputValue(new Date());
-  if (!lead.callGroupId || lead.callGroupDate !== todayKey) {
-    lead.callGroupId = uid('lead');
-    lead.callGroupDate = todayKey;
-  }
-  appendRecoveryCallToSession({
+  appendCallToAutoSession(RECOVERY_AUTO_PIPELINE_ID, RECOVERY_AUTO_PIPELINE_NAME, {
     id: uid('call'), timestamp: new Date().toISOString(), outcomeId: null, outcomeLabel: def.label,
     isConversion: def.conversion, isNoAnswer: def.noAnswer, isSecondAttempt: false,
-    groupId: lead.callGroupId, isRecoveryCall: true
+    groupId: leadCallGroupIdToday(lead), isRecoveryCall: true
   });
-}
-
-function appendRecoveryCallToSession(callRecord) {
-  appendCallToAutoSession(RECOVERY_AUTO_PIPELINE_ID, RECOVERY_AUTO_PIPELINE_NAME, callRecord);
 }
 
 /**
@@ -3007,25 +2996,8 @@ function appendCallToAutoSession(pipelineId, pipelineName, callRecord) {
   autoSession.endedAt = new Date().toISOString();
 }
 
-/* Chiamate di follow-up dei lead Venditore nell'attività del giorno (restyling 17/10/2026,
- * decisione di Simone n. 9: "sono telefonate come quelle del Setter, quindi contano come
- * chiamate di Setting"). Le scrive lead.js (openFatto) quando la prossima azione fatta è
- * una 📞 Chiamata. Un recupero no show NON passa di qui: resta chiamata di recupero
- * (logRecoveryCall), così la stessa telefonata non conta due volte.
- * Sessione: quella aperta se c'è, altrimenti la sessione automatica "Follow-up Venditore".
- * Stesso lead lo STESSO giorno = 1 lead (groupId del giorno salvato sul lead,
- * callGroupId/callGroupDate); un altro giorno = lead nuovo. */
-const LEAD_FU_AUTO_PIPELINE_ID = 'followup-venditore-auto';
-const LEAD_FU_AUTO_PIPELINE_NAME = 'Follow-up Venditore';
-const LEAD_FU_CALL_LABELS = {
-  non_risposto: { label: 'Non risposto', noAnswer: true, conversion: false },
-  ha_risposto: { label: 'Ha risposto', noAnswer: false, conversion: false },
-  non_interessato: { label: 'Non interessato', noAnswer: false, conversion: false },
-  cliente: { label: 'Cliente', noAnswer: false, conversion: false },
-  appuntamento_fissato: { label: 'Appuntamento fissato', noAnswer: false, conversion: true }
-};
-
-/** groupId "di oggi" del lead Venditore: lo crea se manca o se è di un altro giorno. */
+/** groupId "di oggi" di una voce del Round Recupero: stesso lead lo stesso giorno = 1 lead,
+ * un altro giorno = lead nuovo. */
 function leadCallGroupIdToday(lead) {
   const todayKey = dateInputValue(new Date());
   if (!lead.callGroupId || lead.callGroupDate !== todayKey) {
@@ -3033,16 +3005,6 @@ function leadCallGroupIdToday(lead) {
     lead.callGroupDate = todayKey;
   }
   return lead.callGroupId;
-}
-
-function logLeadFollowUpCall(lead, outcome) {
-  const def = LEAD_FU_CALL_LABELS[outcome];
-  if (!def) return;
-  appendCallToAutoSession(LEAD_FU_AUTO_PIPELINE_ID, LEAD_FU_AUTO_PIPELINE_NAME, {
-    id: uid('call'), timestamp: new Date().toISOString(), outcomeId: null, outcomeLabel: def.label,
-    isConversion: def.conversion, isNoAnswer: def.noAnswer, isSecondAttempt: false,
-    groupId: leadCallGroupIdToday(lead), isLeadFollowUpCall: true
-  });
 }
 
 /**
@@ -3078,13 +3040,11 @@ function applyRecoveryOutcome(leadId, outcome) {
     lead.closedBy = 'utente';
     lead.lastInteractionAt = now;
   }
-  // No show Venditore: il lead segue l'esito (Freddo dopo 6, Perso, Manca...). "Da richiamare"
-  // lo aggiorna openRecoveryCallbackModal, che ha il giorno e l'ora del richiamo.
-  const msg = outcome === 'da_richiamare' ? '' : LeadCRM.onRecoveryOutcome(lead, outcome);
+  // No show Venditore: riga nello storico del lead, Perso se non è più interessato.
+  LeadCRM.onRecoveryOutcome(lead, outcome);
   db.recoveryRoundCurrentLeadId = null;
   persist();
   renderRecoveryRoundScreen();
-  if (msg) showToast(msg);
 }
 
 /**
@@ -3219,7 +3179,7 @@ function openRecoveryAppointmentModal(leadId) {
  * Le chiamate del round contano sempre come chiamate "vere" ma NON appartengono a
  * nessuna pipeline: finiscono in una sessione automatica giornaliera dedicata
  * ("Conferme", CONFIRM_AUTO_PIPELINE_ID) esattamente come le chiamate di richiamo fuori
- * sessione (vedi appendCallbackCallToSession) — così restano nelle statistiche del
+ * sessione (vedi appendCallToAutoSession) — così restano nelle statistiche del
  * giorno senza sporcare il mix di esiti della pipeline che si stava per chiamare.
  *
  * Un appuntamento chiamato 10 volte nello stesso giorno per confermarlo resta 1 LEAD
@@ -3310,33 +3270,7 @@ function appendConfirmCallToSession(callRecord) {
     createPipelineSession(db.confirmRoundPendingPipelineId);
     uiState.sessionMinimized = true;
   }
-  const live = sessionForNewCalls();
-  if (live) {
-    live.calls.push(roundCallAsSessionOutcome(live, callRecord));
-    return;
-  }
-  const todayKey = dateInputValue(new Date());
-  let autoSession = db.sessions.find(s => s.pipelineId === CONFIRM_AUTO_PIPELINE_ID && dateInputValue(s.startedAt) === todayKey);
-  if (!autoSession) {
-    db.sessionCounter += 1;
-    autoSession = {
-      id: uid('sess'),
-      number: db.sessionCounter,
-      pipelineId: CONFIRM_AUTO_PIPELINE_ID,
-      pipelineName: CONFIRM_AUTO_PIPELINE_NAME,
-      startedAt: new Date().toISOString(),
-      endedAt: new Date().toISOString(),
-      calls: [],
-      skips: 0,
-      retryCallsPending: false,
-      callAttemptsOnLead: 0,
-      pausedAt: null,
-      pausedTotalMs: 0
-    };
-    db.sessions.push(autoSession);
-  }
-  autoSession.calls.push(callRecord);
-  autoSession.endedAt = new Date().toISOString();
+  appendCallToAutoSession(CONFIRM_AUTO_PIPELINE_ID, CONFIRM_AUTO_PIPELINE_NAME, callRecord);
 }
 
 /**
@@ -5497,7 +5431,7 @@ function logCallAction(outcomeId) {
   // (vedi computeStats in utils.js) — un nuovo lead riceve un id nuovo, un tentativo di
   // richiamo immediato (isRetryAttempt) riusa quello del lead corrente. Serve anche per
   // collegare correttamente, più avanti nel tempo, l'eventuale chiamata di richiamo fatta
-  // da un lead "Da richiamare" (vedi logCallbackCall/appendCallbackCallToSession).
+  // da un lead "Da richiamare" (vedi logCallbackCall).
   let isOldLead = false;
   if (!isRetryAttempt) {
     const oldId = s.leadMode === 'vecchio' ? pickOldLeadGroupId(s) : null;
@@ -5838,52 +5772,13 @@ function endSessionAction() {
 // Pipeline "virtuale" usata per le chiamate di richiamo fatte SENZA una sessione attiva in
 // quel momento (es. si richiama il giorno dopo, da Setting): non esiste in db.pipelines,
 // serve solo per avere una sessione in cui accodare la chiamata ai fini delle statistiche
-// (chiamate fatte/lead contattati del giorno) — vedi appendCallbackCallToSession.
+// (chiamate fatte/lead contattati del giorno) — vedi appendCallToAutoSession.
 const CALLBACK_AUTO_PIPELINE_ID = 'richiami-auto';
 const CALLBACK_AUTO_PIPELINE_NAME = 'Richiami';
 
 // Tentativi per le chiamate di richiamo: prima "doppio squillo"; dal 30/11 tre squilli
 // per tutti i richiami (Simone), come MAX_CALL_ATTEMPTS (3) delle sessioni normali.
 const CALLBACK_MAX_CALL_ATTEMPTS = 3;
-
-/**
- * Aggiunge una chiamata di richiamo alla sessione "giusta" ai fini delle statistiche:
- * - se c'è una sessione attiva in questo momento (db.activeSession, qualunque pipeline),
- *   la chiamata entra lì, esattamente come una chiamata normale;
- * - altrimenti entra nella sessione automatica "Richiami" DI OGGI (una per giorno,
- *   creata al bisogno) in db.sessions, così compare comunque nelle statistiche del
- *   giorno in cui la fai davvero, non in quelle della sessione/giorno in cui il lead
- *   era stato originariamente creato.
- */
-function appendCallbackCallToSession(callRecord) {
-  const live = sessionForNewCalls();
-  if (live) {
-    live.calls.push(callRecord);
-    return;
-  }
-  const todayKey = dateInputValue(new Date());
-  let autoSession = db.sessions.find(s => s.pipelineId === CALLBACK_AUTO_PIPELINE_ID && dateInputValue(s.startedAt) === todayKey);
-  if (!autoSession) {
-    db.sessionCounter += 1;
-    autoSession = {
-      id: uid('sess'),
-      number: db.sessionCounter,
-      pipelineId: CALLBACK_AUTO_PIPELINE_ID,
-      pipelineName: CALLBACK_AUTO_PIPELINE_NAME,
-      startedAt: new Date().toISOString(),
-      endedAt: new Date().toISOString(),
-      calls: [],
-      skips: 0,
-      retryCallsPending: false,
-      callAttemptsOnLead: 0,
-      pausedAt: null,
-      pausedTotalMs: 0
-    };
-    db.sessions.push(autoSession);
-  }
-  autoSession.calls.push(callRecord);
-  autoSession.endedAt = new Date().toISOString();
-}
 
 /** Avvia il flusso "Chiama" per un lead "Da richiamare": decide il groupId da usare per
  * questa chiamata (vedi commento su computeStats in utils.js) e apre la schermata. */
@@ -6001,7 +5896,7 @@ function renderCallbackCallScreen() {
 /**
  * Esito di una chiamata di richiamo. Stessa logica di base di logCallAction (richiamo
  * immediato su "nessuna risposta", fino a CALLBACK_MAX_CALL_ATTEMPTS), con due differenze:
- * - la chiamata viene accodata alla sessione "giusta" (vedi appendCallbackCallToSession),
+ * - la chiamata viene accodata alla sessione "giusta" (vedi appendCallToAutoSession),
  *   non necessariamente a db.activeSession;
  * - se l'esito finale è di nuovo "Da richiamare", NON si esce: si riapre la tendina per
  *   riprogrammare il richiamo (il lead resta 'pending'). Per qualunque altro esito finale
@@ -6040,7 +5935,7 @@ function logCallbackCall(outcomeId) {
   };
   // Fissata in Chatting: conta come chiamata di Chatting (Simone, 22/12).
   if (cb.chattingLeadId) appendCallToAutoSession('chatting-auto', 'Chatting', callRecord);
-  else appendCallbackCallToSession(callRecord);
+  else appendCallToAutoSession(CALLBACK_AUTO_PIPELINE_ID, CALLBACK_AUTO_PIPELINE_NAME, callRecord);
 
   cb.callCount = (cb.callCount || 0) + 1;
   cb.lastCalledAt = callRecord.timestamp;
