@@ -359,7 +359,7 @@ function sessionOutcomeCountsByLead(s, pipelines, allSessions) {
 }
 
 function computeStats(sessions, pipelines) {
-  let totalCalls = 0, totalDurationMs = 0, totalSkips = 0;
+  let totalCalls = 0, totalDurationMs = 0;
   const leads = []; // ogni elemento raggruppa le chiamate (1 o più) fatte allo stesso lead
   const groupIndexByGroupId = {}; // groupId -> indice in leads[], valido su TUTTE le sessioni passate
   const roundLabels = statsRoundCallLabels(sessions, pipelines);
@@ -369,7 +369,6 @@ function computeStats(sessions, pipelines) {
     // Tempo effettivo: senza le pause (stesso calcolo del timer e del dettaglio sessione).
     const ongoingPauseMs = (!s.endedAt && s.pausedAt) ? Math.max(0, Date.now() - new Date(s.pausedAt).getTime()) : 0;
     totalDurationMs += Math.max(0, end.getTime() - new Date(s.startedAt).getTime() - (s.pausedTotalMs || 0) - ongoingPauseMs);
-    totalSkips += s.skips || 0;
     totalCalls += s.calls.length;
 
     let currentLead = null;
@@ -420,7 +419,6 @@ function computeStats(sessions, pipelines) {
     totalLeads,
     noAnswer,
     conversion,
-    totalSkips,
     responseRate: pct(totalLeads - noAnswer, totalLeads),
     conversionRate: pct(conversion, totalLeads),
     outcomeCounts,
@@ -624,15 +622,9 @@ function sumEvents(events) { return round2(events.reduce((s, e) => s + e.amount,
  * Setter: appuntamentiFissati, presentati, chiusi, commissioniShowUp, commissioniChiusure, commissioniTot.
  * Venditore: assegnati (auto-calcolato dal CRM), presentati, chiusi (+ commissioni chiusure).
  *
- * CORREZIONE (segnalata dall'utente): "Appuntamenti Fissati/Assegnati" per un timeframe
- * (es. Giornaliero) deve contare quanti appuntamenti sono stati REGISTRATI nel sistema
- * in quel periodo (createdAt — l'attività di fissaggio fatta oggi/questa settimana), NON
- * quanti appuntamenti sono IN AGENDA per quel periodo (scheduledAt). Prima, fissando oggi
- * un appuntamento per il 16 mentre l'obiettivo giornaliero guardava "oggi 16", il tool
- * mostrava 0 fissati oggi ma 1 (quello fissato ieri, per oggi) — comportamento invertito.
- * "Presentati" e "Chiusi" invece restano filtrati su scheduledAt: l'esito di un
- * appuntamento appartiene al giorno in cui si è effettivamente svolto, non a quando è
- * stato creato nel sistema — quindi qui servono DUE sottoinsiemi distinti.
+ * Fissati (Setter) = inseriti nel periodo (createdAt): è l'attività di fissaggio di quei giorni.
+ * Assegnati (Venditore), Presentati e Chiusi = con data dell'appuntamento nel periodo
+ * (scheduledAt): l'esito appartiene al giorno in cui l'appuntamento si è svolto.
  */
 /**
  * Appuntamento spostato (vedi app.js, rescheduleAppointment): il nuovo appuntamento nato
@@ -712,16 +704,9 @@ function computeCommissionSummary(db, range) {
  *
  * - assegnati: appuntamenti Venditore con data appuntamento nel periodo (scheduledAt,
  *   stesso criterio di "Appuntamenti Assegnati" nel funnel — vedi computeFunnelValues).
- * - presentati/chiusi/persi/noShow: filtrati su scheduledAt (quando si è svolto
- *   l'appuntamento), stesso criterio del funnel, ma qui contati sull'intero dataset
- *   Venditore (non solo sul periodo di "assegnazione") così lo show rate/conversion
- *   rate riflettono gli ESITI avvenuti nel periodo scelto, a prescindere da quando il
- *   lead era stato assegnato.
- * - showRate: presentati / (presentati + noShow) — quanti dei lead che dovevano
- *   presentarsi si sono davvero presentati.
- * - conversionRate: chiusi (contratto_firmato + chiuso) / presentati in target (esclusi
- *   i "Non in target") — quanti dei
- *   presentati si chiudono.
+ * - presentati, chiusi, noShow: anche loro per data dell'appuntamento.
+ * - showRate: presentati / (presentati + no show + annullati), spostati fuori.
+ * - conversionRate (closing rate): chiusi / presentati in target (esclusi i "Non in target").
  * - scontrinoMedio: totale venduto (su appuntamenti chiusi) / numero di chiusi.
  */
 function computeVenditoreStats(db, range) {
@@ -771,7 +756,7 @@ function computeVenditoreStats(db, range) {
   // Commissioni divise: acconto (rata sintetica 'deposit') e rate pagate, dagli STESSI
   // eventi di commissioniTot (acconti + rate = commissioniTot). Rate future = 10% delle
   // rate non ancora pagate degli appuntamenti chiusi che hanno almeno un evento di
-  // commissione nel periodo: solo informazione, MAI dentro commissioniTot (CLAUDE.md).
+  // commissione nel periodo: solo informazione, non entrano mai in commissioniTot (docs/regole-numeri.md).
   const commAcconti = sumEvents(commEvents.filter(e => /_deposit$/.test(e.id)));
   const commRatePagate = round2(commissioniTot - commAcconti);
   const apptIdsInPeriod = new Set(commEvents.map(e => e.appointmentId));

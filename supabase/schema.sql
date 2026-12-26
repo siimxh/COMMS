@@ -5,18 +5,18 @@
 -- Si può rilanciare senza danni (crea solo quello che manca, aggiorna funzioni
 -- e regole).
 --
--- Tre tabelle di lavoro (ognuno vede e modifica SOLO le sue righe, regole RLS):
+-- Quattro tabelle di lavoro (ognuno vede e modifica SOLO le sue righe, regole RLS):
 --   appuntamenti  una riga per appuntamento (Setter e Venditore)
 --   sessioni      una riga per sessione di chiamate, con le chiamate dentro
 --   stato         un blocco unico per utente: pipeline, sessione in corso,
 --                 da richiamare, Round Recupero, obiettivi, tema, ...
 --   lead          una riga per lead della parte Venditore (lead.js): stato,
---                 prossima azione, cose promesse, storico (tutto in "data")
+--                 contatti, storico (tutto in "data")
 --
 -- Due tabelle di sicurezza (solo lettura per l'utente, le scrive il database):
 --   foto_giornaliere   copia completa dei dati di ogni utente, ogni notte,
 --                      ultimi 14 giorni
---   storico_modifiche  valore precedente di ogni appuntamento modificato o
+--   storico_modifiche  valore precedente di ogni appuntamento o lead modificato o
 --                      cancellato (dal tool o via chat), ultimi 60 giorni,
 --                      per poter annullare
 --

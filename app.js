@@ -1687,8 +1687,8 @@ function renderAndamentoCharts() {
   const tf = getPeriod().tf;
   const range = getDashboardRange();
   const commRole = uiState.andamentoCommRole || 'all';
-  const commSeries = buildAndamentoSeries(range, tf, 'commissioni', commRole);
-  const venditoSeries = buildAndamentoSeries(range, tf, 'venduto', 'all');
+  const commSeries = buildAndamentoSeries(range, 'commissioni', commRole);
+  const venditoSeries = buildAndamentoSeries(range, 'venduto', 'all');
   const roleTab = (k, l) => `<button class="tab ${commRole === k ? 'active' : ''}" data-andamento-comm-role="${k}">${l}</button>`;
   return `
     <section class="card dash-section chart-card">
@@ -1713,7 +1713,7 @@ function renderAndamentoCharts() {
  *   bucket (coerente con come viene calcolato "Totale Venduto" altrove — vedi
  *   computeVenditoreStats.totalVenduto — ma qui su entrambi i ruoli).
  */
-function buildAndamentoSeries(range, timeframe, metric, role) {
+function buildAndamentoSeries(range, metric, role) {
   const totalMs = range.end.getTime() - range.start.getTime();
   const totalDays = Math.max(1, Math.round(totalMs / 86400000));
   // Un punto per giorno fino a 31gg, altrimenti ~30 bucket per non affollare il grafico
@@ -3167,7 +3167,7 @@ function openRecoveryAppointmentModal(leadId) {
 }
 
 /* ============================================================================
- * Round Conferme — richiama sistematicamente gli appuntamenti Setter di DOMANI non
+ * Round Conferme — richiama sistematicamente gli appuntamenti Setter del giorno lavorativo dopo non
  * ancora confermati (presentedStatus diverso da 'confirmed24h'/'annullato'), richiesto
  * esplicitamente dall'utente per rendere più efficace la procedura di conferma 24h
  * prima dell'appuntamento. Due punti d'ingresso (vedi db.confirmRoundReturnMode):
@@ -4704,13 +4704,13 @@ function openCallRecordingsModal() {
 
 /* ---------- Popup rate (installments) ---------- */
 
-function openInstallmentsModal(apptId, role) {
+function openInstallmentsModal(apptId) {
   const apt = db.appointments.find(x => x.id === apptId);
   if (!apt) return;
-  renderInstallmentsModal(apt, role);
+  renderInstallmentsModal(apt);
 }
 
-function renderInstallmentsModal(apt, role) {
+function renderInstallmentsModal(apt) {
   const returnToRoleScreen = () => renderRoute(); // Setter: pannello € della lista (il Venditore usa la scheda lead → Pagamenti)
   // Rata sintetica "Acconto" (dal cash collected, vedi getEffectiveInstallments):
   // mostrata per prima, bloccata (non cancellabile, importo non editabile qui — si

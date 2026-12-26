@@ -57,7 +57,7 @@ function defaultSettings() {
     accentCustom: '',      // '#RRGGBB' del colore a scelta (solo con accent 'custom')
     themeMode: 'light',    // 'light' | 'dark'
     textSize: 'normal',    // 'normal' | 'large'
-    venditoreOn: true, // interruttore "Parte Venditore" in 👤 Account (Oggi, tab Venditore, obiettivi venditore)
+    venditoreOn: true, // interruttore "Parte Venditore" in 👤 Account (voce Venditore, righe Venditore in Dashboard)
     chattingOn: false, // interruttore "Chatting" in 👤 Account (chatting.js): spento di default
     toggles: {
       animatedNumbers: false // "Numeri che contano" (unico effetto rimasto in 🎨)
@@ -138,6 +138,7 @@ function defaultData() {
                                  //    status: 'active'|'resolved'|'removed', callCount,
                                  //    lastInteractionAt, createdAt, notes: [], resolvedAppointmentId }]
     recoveryRoundActive: false, // true mentre l'utente è dentro la schermata a schermo intero del round
+    recoveryRoundRole: null,          // 'setter' | 'venditore' = il round mostra solo quel ruolo, null = tutti
     recoveryRoundCurrentLeadId: null, // lead attualmente mostrato a schermo (stabile tra i re-render)
 
     // --- "Da richiamare" — lead da ririchiamare creati premendo l'esito "Da richiamare"
@@ -155,8 +156,8 @@ function defaultData() {
     callbacks: [],
     callbackCallActiveId: null, // id del callback attualmente aperto a schermo intero (o null)
 
-    // --- Round Conferme — richiama sistematicamente gli appuntamenti Setter di DOMANI
-    // non ancora confermati/annullati (vedi app.js, renderConfirmRoundScreen e dintorni).
+    // --- Round Conferme — richiama sistematicamente gli appuntamenti Setter del giorno
+    // lavorativo dopo non ancora confermati/annullati (vedi app.js, renderConfirmRoundScreen e dintorni).
     // Due punti d'ingresso: "standalone" dal tasto in Appuntamenti (si chiude e basta alla
     // fine) oppure "pre-sessione", proposto con un Sì/No appena si avvia una sessione
     // normale (alla fine prosegue automaticamente nella sessione scelta — vedi
@@ -281,13 +282,6 @@ function ensureDefaultOutcomesOnPipelines(pipelines) {
 }
 
 /**
- * Merge "profondo ma mirato" dei dati salvati sopra i default: necessario perché
- * defaultData() ora contiene oggetti annidati (goals.setter.month, settings.toggles, ...)
- * e un semplice Object.assign(defaultData(), parsed) sovrascriverebbe l'intero ramo
- * annidato con quello salvato, perdendo eventuali chiavi nuove aggiunte in un
- * aggiornamento successivo (es. un nuovo toggle) per chi ha già dati salvati.
- */
-/**
  * Round Recupero: una sola voce ATTIVA per appuntamento (CORREZIONE 19/10). Con due
  * dispositivi lo stesso appuntamento segnato No show su tutti e due creava due voci
  * (id diversi: l'unione di cloud-sync le tiene entrambe) e il round lo contava due volte.
@@ -316,6 +310,13 @@ function mergeDuplicateRecoveryEntries(list) {
   return changed;
 }
 
+/**
+ * Merge "profondo ma mirato" dei dati salvati sopra i default: necessario perché
+ * defaultData() ora contiene oggetti annidati (goals.setter.month, settings.toggles, ...)
+ * e un semplice Object.assign(defaultData(), parsed) sovrascriverebbe l'intero ramo
+ * annidato con quello salvato, perdendo eventuali chiavi nuove aggiunte in un
+ * aggiornamento successivo (es. un nuovo toggle) per chi ha già dati salvati.
+ */
 function mergeWithDefaults(parsed) {
   const base = defaultData();
   const out = Object.assign({}, base, parsed);
