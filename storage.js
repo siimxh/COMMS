@@ -381,8 +381,12 @@ const Storage = {
       localStorage.setItem(this.key, JSON.stringify(data));
     } catch (e) {
       console.error('Errore salvataggio dati locali', e);
+      // Spazio del browser finito. Una copia vecchia è peggio di nessuna: alla riapertura
+      // sembrerebbe una modifica da inviare e cancellerebbe online i dati nuovi. Senza copia
+      // il tool riparte dai dati online.
+      try { localStorage.removeItem(this.key); } catch (e2) { /* niente */ }
       if (typeof showToast === 'function') {
-        showToast('Impossibile salvare i dati nel browser. Esporta un backup se possibile.', true);
+        showToast('Lo spazio del browser è pieno: salvo solo online. Non chiudere finché in alto non leggi "Salvato".', true);
       }
     }
   }
