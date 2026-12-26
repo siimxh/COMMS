@@ -116,7 +116,7 @@ const LeadCRM = (function () {
     if (s && s === s.toUpperCase() && /[A-Z]/.test(s)) s = s.toLowerCase().replace(/(^|[\s'’-])(\p{L})/gu, (_, a, b) => a + b.toUpperCase());
     return { name: s.trim(), setter };
   }
-  const normName = s => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+  const normName = s => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
   const phoneKey = p => { const d = String(p || '').replace(/\D/g, ''); return d.length >= 8 ? d.slice(-9) : ''; };
 
   function newLead(o) {
@@ -280,7 +280,8 @@ const LeadCRM = (function () {
     else if (st === 'trattativa') { if (l.stato === 'Nuovo') l.stato = 'Trattativa'; }
     else if (MISSED.includes(st)) { if (l.stato === 'Perso' || l.stato === 'Freddo') setStato('Nuovo', 'riaperto dopo il no show'); }
     // Riaperto da un No show / Annullato messo per errore: torna Perso o Freddo (Simone, 24/10).
-    if (!WRONG_STAGES.includes(st) && MISSED.includes(prevStage) && copy && isOpen(l) && (copy.stato === 'Perso' || copy.stato === 'Freddo')) setStato(copy.stato, FIXED);
+    // Spostato no: ha un appuntamento nuovo.
+    if (!WRONG_STAGES.includes(st) && st !== 'spostato' && MISSED.includes(prevStage) && copy && isOpen(l) && (copy.stato === 'Perso' || copy.stato === 'Freddo')) setStato(copy.stato, FIXED);
 
     if (!isOpen(l) && !MISSED.includes(st)) closeRecovery(l);
     if (WRONG_STAGES.includes(st)) {
@@ -760,30 +761,33 @@ const LeadCRM = (function () {
       <div class="modal-actions ld-menu-actions">
         <button class="btn-danger-ghost" data-appt-del="${a.id}">Elimina</button>
         ${isClosedAppt(a) ? `<button class="btn-ghost" data-appt-pay="${a.id}">€ Pagamenti</button>` : ''}
-        <button class="btn-primary" id="apMenuClose">Chiudi</button>
+        <button class="btn-primary" id="apMenuClose" data-dismiss>Chiudi</button>
       </div>
     `, box => {
-      box.querySelector('#apMenuClose').addEventListener('click', closeModal);
-      wireApptControls(l, box, onDone);
+      const when = a.scheduledAt;
+      const again = wireApptControls(l, box, onDone);
+      box.querySelector('#apMenuClose').addEventListener('click', () => { if (a.scheduledAt !== when) again(); else closeModal(); });
     });
   }
-  /** Comandi di un appuntamento (dentro il ⋯): stesse regole della vecchia riga. */
+  /** Comandi di un appuntamento (dentro il ⋯). Restituisce la funzione che chiude e ridisegna. */
   function wireApptControls(l, root, onDone) {
     const again = () => { closeModal(); if (onDone) { onDone(); return; } if (leadById(l.id)) renderLead(l.id); else { location.hash = '#/venditore-lead'; renderRoute(); } };
     const find = id => db.appointments.find(a => a.id === id);
-    root.querySelectorAll('[data-appt-when]').forEach(inp => inp.addEventListener('change', () => {
-      const a = find(inp.dataset.apptWhen); if (!a || !inp.value) return;
+    root.querySelectorAll('[data-appt-when]').forEach(inp => wireDateInput(inp, () => {
+      const a = find(inp.dataset.apptWhen); if (!a) return;
       // presentedAt segue la data se era uguale (statistiche e commissioni sul giorno giusto).
       if (a.presentedAt && a.presentedAt === a.scheduledAt) a.presentedAt = inp.value;
       a.scheduledAt = inp.value;
-      persist(); again();
+      persist();
     }));
     root.querySelectorAll('[data-appt-stage]').forEach(sel => sel.addEventListener('change', () => {
       const a = find(sel.dataset.apptStage); if (!a) return;
       const v = sel.value;
       if (v === 'spostato') {
         if (a.dealStage === 'spostato') return;
-        openRescheduleModal(a.id, again);
+        const before = a.dealStage || null;
+        // Era Perso o Chiuso per errore: il lead torna aperto come con ogni altra correzione.
+        openRescheduleModal(a.id, () => { onDealStageChanged(a, before); again(); });
         sel.value = a.dealStage || ''; // finché non si salva resta com'era
         return;
       }
@@ -820,6 +824,7 @@ const LeadCRM = (function () {
         persist(); again();
       }, { confirmLabel: 'Elimina' });
     }));
+    return again;
   }
 
   /** Storico: appuntamenti (calcolati dai dati, sempre aggiornati) + azioni, stati, soldi. */
