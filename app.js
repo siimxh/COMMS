@@ -661,7 +661,7 @@ function renderVenditoreStatistiche() {
     <section class="card">
       <h3>Tassi</h3>
       <div class="rates-row">
-        ${rateCell(fmtPctIt(st.showRate), 'Show rate', `${st.presentati} presentati su ${st.showRateBase}`)}
+        ${rateCell(fmtPctIt(st.showRate), 'Show rate', `${st.presentatiSvolti} presentati su ${st.showRateBase}`)}
         ${rateCell(fmtPctIt(st.conversionRate), 'Closing', 'chiusi su presentati in target')}
         ${rateCell(fmtNumIt(st.scontrinoMedio, true), 'Scontrino medio', `${st.chiusi} ${st.chiusi === 1 ? 'chiuso' : 'chiusi'}`)}
         ${rateCell(fmtNumIt(st.totalVenduto, true), 'Totale venduto', 'appuntamenti chiusi')}
@@ -3811,6 +3811,12 @@ function rescheduleAppointment(apt, when) {
     apt.closedAt = null;
   } else {
     apt.presentedStatus = 'spostato';
+    // La checklist segue l'appuntamento (Simone, 28/12). Il grafico non la conta due volte:
+    // il nuovo non è un fissato in più (isCountedAsNewBooking).
+    if (apt.checklist) {
+      fresh.checklist = Object.assign({}, apt.checklist);
+      fresh.checklistPct = apt.checklistPct;
+    }
   }
   apt.rescheduledToId = fresh.id;
   deactivateRecoveryEntryForAppointment(apt);

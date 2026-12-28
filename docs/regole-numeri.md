@@ -26,7 +26,7 @@ Prima di cambiarne una, chiedi a Simone.
 ## Appuntamenti Venditore
 
 - Assegnati: per **data dell'appuntamento** (`scheduledAt`), spostati esclusi.
-- Show rate = Presentati / (Presentati + No show + Annullati). Spostati fuori.
+- Show rate = Presentati / (Presentati + No show + Annullati), solo appuntamenti già passati. Spostati fuori. Stessa regola del Setter.
 - Closing rate = Chiusi / Presentati in target.
 - Chiusi = Contratto firmato + Chiuso.
 - Non in target: conta come presentato, fuori dal closing rate.
@@ -50,6 +50,7 @@ Prima di cambiarne una, chiedi a Simone.
 
 - % = voci spuntate / 8. Si salva quando si fissa l'appuntamento, e con la conferma solo se almeno una voce è spuntata.
 - In conferma si unisce a quella già salvata: una voce presa resta presa.
+- Appuntamento spostato: la checklist passa anche al nuovo.
 - Grafico in Sessioni: una barra per giorno di inserimento, media delle % (spostati esclusi). Legenda = le 3 voci prese meno spesso.
 
 ## Round Recupero
@@ -67,6 +68,7 @@ Prima di cambiarne una, chiedi a Simone.
 - Esito messo per errore e corretto: il lead torna com'era. Se l'esito giusto è Spostato, il lead resta aperto perché ha un appuntamento nuovo.
 - Nuovo appuntamento su un lead Perso o Freddo: torna In trattativa.
 - Numero dell'appuntamento (1°, 2°…): solo appuntamenti svolti, anche non in target.
+- Cancellato l'unico appuntamento chiuso di un lead Cliente: torna In trattativa.
 - Lead rimasto senza appuntamenti perché cancellati: sparisce.
 
 ## Notifiche

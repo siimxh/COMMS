@@ -924,7 +924,8 @@ const LeadCRM = (function () {
   function newStatsValues(range) {
     if (ensureLeads()) persist();
     const inR = v => !range || (v && inRange(v, range));
-    const A = vndAppts().filter(a => a.leadId && leadById(a.leadId) && a.dealStage && a.dealStage !== 'spostato' && inR(a.scheduledAt));
+    const A = vndAppts().filter(a => a.leadId && leadById(a.leadId) && a.dealStage && a.dealStage !== 'spostato' && inR(a.scheduledAt)
+      && new Date(a.scheduledAt) <= new Date()); // solo già passati, come ogni show rate
     const second = A.filter(a => apptNumber(a) >= 2 && (isSvolto(a) || a.dealStage === 'no_show'));
     const p2 = second.filter(a => a.dealStage !== 'no_show').length, n2 = second.filter(a => a.dealStage === 'no_show').length;
     const show2 = p2 + n2 ? Math.round(p2 / (p2 + n2) * 100) : 0;
@@ -948,11 +949,16 @@ const LeadCRM = (function () {
 
   /* ===================== Appuntamento cancellato (bug 16/10) ===================== */
   /** Da chiamare DOPO aver tolto l'appuntamento da db.appointments: se il lead non ha più
-   * appuntamenti, sparisce anche lui (prima restava un lead "a 0 appuntamenti"). */
+   * appuntamenti, sparisce anche lui (prima restava un lead "a 0 appuntamenti"). Se era Cliente
+   * per quell'appuntamento e non ne ha altri chiusi, torna In trattativa (Simone, 28/12). */
   function onApptDeleted(apt) {
     if (!apt || apt.role !== 'venditore' || !apt.leadId) return;
     const l = leadById(apt.leadId); if (!l) return;
-    if (!apptsOf(l).length) db.leads = leads().filter(x => x.id !== l.id);
+    if (!apptsOf(l).length) { db.leads = leads().filter(x => x.id !== l.id); return; }
+    if (l.stato === 'Cliente' && isClosedAppt(apt) && !apptsOf(l).some(isClosedAppt)) {
+      l.stato = 'Trattativa';
+      addHistory(l, { k: 'stato', t: 'Stato: ' + STATO_LABEL[l.stato], s: 'cancellato l\'appuntamento chiuso' });
+    }
   }
 
   /* ===================== Prossimi pagamenti (Dashboard, restyling step 7) ===================== */

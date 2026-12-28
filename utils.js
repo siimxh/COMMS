@@ -705,7 +705,8 @@ function computeCommissionSummary(db, range) {
  * - assegnati: appuntamenti Venditore con data appuntamento nel periodo (scheduledAt,
  *   stesso criterio di "Appuntamenti Assegnati" nel funnel — vedi computeFunnelValues).
  * - presentati, chiusi, noShow: anche loro per data dell'appuntamento.
- * - showRate: presentati / (presentati + no show + annullati), spostati fuori.
+ * - showRate: presentati / (presentati + no show + annullati), spostati fuori, solo
+ *   appuntamenti già passati.
  * - conversionRate (closing rate): chiusi / presentati in target (esclusi i "Non in target").
  * - scontrinoMedio: totale venduto (su appuntamenti chiusi) / numero di chiusi.
  */
@@ -725,9 +726,13 @@ function computeVenditoreStats(db, range) {
   const chiusi = chiusiAppts.length;
 
   // Show rate (Simone, 16/10, bug 7): buoni tutti gli appuntamenti tranne no show e
-  // annullati; gli spostati restano fuori. Stessa regola del Setter (computeSetterStats).
-  const showRateBase = presentati + noShow + annullati;
-  const showRate = showRateBase > 0 ? pct(presentati, showRateBase) : 0;
+  // annullati; gli spostati restano fuori. Stessa regola del Setter (computeSetterStats):
+  // solo appuntamenti già passati (Simone, 28/12). Gli altri numeri non cambiano.
+  const now = new Date();
+  const passati = scoped.filter(a => a.scheduledAt && new Date(a.scheduledAt) <= now);
+  const presentatiSvolti = passati.filter(a => (dealStageDef(a.dealStage) || {}).isPresented).length;
+  const showRateBase = presentatiSvolti + passati.filter(a => a.dealStage === 'no_show' || a.dealStage === 'annullato').length;
+  const showRate = showRateBase > 0 ? pct(presentatiSvolti, showRateBase) : 0;
   // "Non in target" conta come presentato (show rate) ma NON entra nel closing rate.
   const presentatiInTarget = scoped.filter(a => a.dealStage && dealStageDef(a.dealStage) && dealStageDef(a.dealStage).isPresented && !dealStageDef(a.dealStage).excludeFromClosing).length;
   const conversionRate = presentatiInTarget > 0 ? pct(chiusi, presentatiInTarget) : 0;
@@ -744,7 +749,6 @@ function computeVenditoreStats(db, range) {
   // esclusi; Simone, 18/10/2026: i futuri non sono mai "da esitare"). Ogni appuntamento
   // finisce in una sola voce, quindi la somma = assegnatiPassati (che può essere minore di
   // "assegnati" se il periodo comprende giorni futuri). Chiuso vince sullo stato.
-  const now = new Date();
   const assegnatiPerEsito = { chiusi: 0, trattativa: 0, perso: 0, no_show: 0, annullato: 0, non_in_target: 0, altro: 0 };
   const assegnatiPassatiList = all.filter(a => !isMovedAppointment(a) && inR(a, 'scheduledAt') && a.scheduledAt && new Date(a.scheduledAt) <= now);
   assegnatiPassatiList.forEach(a => {
@@ -770,7 +774,7 @@ function computeVenditoreStats(db, range) {
 
   return {
     assegnati, presentati, chiusi, persi, noShow, annullati, nonInTarget,
-    showRate, showRateBase, conversionRate, totalVenduto, scontrinoMedio, commissioniTot,
+    showRate, showRateBase, presentatiSvolti, conversionRate, totalVenduto, scontrinoMedio, commissioniTot,
     assegnatiPerEsito, assegnatiPassati, commAcconti, commRatePagate, commRateFuture
   };
 }
