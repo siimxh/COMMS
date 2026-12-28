@@ -681,13 +681,11 @@ function renderVenditoreStatistiche() {
  *   1  Conferme degli appuntamenti Setter (getPendingConfirmAppointments, da mezzanotte:
  *      il banner delle 18 resta): una riga sola "N da confermare" (T1).
  *   2  Da richiamare di oggi e scaduti non fatti · "N da recuperare" (Round Recupero,
- *      una riga sola) · azioni dei lead Venditore (oggi + scadute, da esitare, lead senza
- *      prossima azione: LeadCRM.dashboardTaskItems, solo con la parte Venditore accesa).
- *      Le tre stanno nella stessa priorità e si ordinano per scadenza tra loro.
+ *      una riga sola) · appuntamenti Venditore da esitare (LeadCRM.dashboardTaskItems, solo
+ *      con la parte Venditore accesa). Stessa priorità, in ordine di scadenza.
  *   3  Task scritte a mano (db.tasks): restano finché non sono spuntate (doneAt), data
  *      rossa se scadute. Spuntate non si cancellano.
- * Più di 8 righe: prime 8 +
- * "Mostra tutte (N)". Un solo pulsante nero nella vista: "+ Task" in alto a destra. */
+ * Un solo pulsante nero nella vista: "+ Task" in alto a destra. */
 const DASH_TASKS_LIMIT = 6; // righe per blocco prima di "Mostra tutte"
 const DAY_SHORT_IT = ['dom', 'lun', 'mar', 'mer', 'gio', 'ven', 'sab'];
 
@@ -850,7 +848,7 @@ function wireDashboardTasks() {
     persist();
     renderRoute();
   }));
-  // Righe Venditore: scheda lead, Com'è finita?, Fatto, Sposta, Imposta prossima azione (lead.js).
+  // Righe Venditore: scheda lead, "Metti l'esito" (lead.js).
   LeadCRM.wireRowButtons(root);
 }
 
@@ -1689,8 +1687,8 @@ function renderAndamentoCharts() {
   const tf = getPeriod().tf;
   const range = getDashboardRange();
   const commRole = uiState.andamentoCommRole || 'all';
-  const commSeries = buildAndamentoSeries(range, tf, 'commissioni', commRole);
-  const venditoSeries = buildAndamentoSeries(range, tf, 'venduto', 'all');
+  const commSeries = buildAndamentoSeries(range, 'commissioni', commRole);
+  const venditoSeries = buildAndamentoSeries(range, 'venduto', 'all');
   const roleTab = (k, l) => `<button class="tab ${commRole === k ? 'active' : ''}" data-andamento-comm-role="${k}">${l}</button>`;
   return `
     <section class="card dash-section chart-card">
@@ -1715,7 +1713,7 @@ function renderAndamentoCharts() {
  *   bucket (coerente con come viene calcolato "Totale Venduto" altrove — vedi
  *   computeVenditoreStats.totalVenduto — ma qui su entrambi i ruoli).
  */
-function buildAndamentoSeries(range, timeframe, metric, role) {
+function buildAndamentoSeries(range, metric, role) {
   const totalMs = range.end.getTime() - range.start.getTime();
   const totalDays = Math.max(1, Math.round(totalMs / 86400000));
   // Un punto per giorno fino a 31gg, altrimenti ~30 bucket per non affollare il grafico
@@ -2041,14 +2039,14 @@ function buildVenditoreAppointmentsReportText(rows, filterLabel) {
     totalCommission += commission;
     if (a.closed) totalChiusi += 1;
 
-    const info = LeadCRM.reportInfo(a); // note e prossima azione stanno nella scheda lead
+    const info = LeadCRM.reportInfo(a); // la nota sta nella scheda lead
 
     lines.push(`${a.clientName || '(senza nome)'} — Venditore`);
     lines.push(`  Data/ora: ${a.scheduledAt ? fmtDateTime(a.scheduledAt) : '—'}`);
     lines.push(`  Stato trattativa: ${stageLabel}`);
     lines.push(`  Cash collected: €${round2(cash)} · Totale venduto: €${round2(sold)}`);
     lines.push(`  Commissione: €${round2(commission)}`);
-    if (info.next) lines.push(`  Prossima azione: ${info.next}`);
+    if (info.inRound) lines.push('  Nel Round Recupero');
     if (info.lastNote) lines.push(`  Ultima nota: ${info.lastNote}`);
     lines.push('');
   });
@@ -2282,7 +2280,10 @@ function wireSessionDaySearch() {
   });
   box.addEventListener('click', e => {
     const card = e.target.closest('.session-card');
-    if (card) location.hash = '#/sessioni/' + card.dataset.sid;
+    if (!card) return;
+    // La sessione ancora aperta non ha un dettaglio: si rientra lì.
+    if (db.activeSession && card.dataset.sid === db.activeSession.id) { uiState.sessionMinimized = false; renderRoute(); }
+    else location.hash = '#/sessioni/' + card.dataset.sid;
   });
 }
 
@@ -2936,20 +2937,11 @@ const RECOVERY_CALL_LABELS = {
 function logRecoveryCall(lead, outcome) {
   const def = RECOVERY_CALL_LABELS[outcome];
   if (!def) return;
-  const todayKey = dateInputValue(new Date());
-  if (!lead.callGroupId || lead.callGroupDate !== todayKey) {
-    lead.callGroupId = uid('lead');
-    lead.callGroupDate = todayKey;
-  }
-  appendRecoveryCallToSession({
+  appendCallToAutoSession(RECOVERY_AUTO_PIPELINE_ID, RECOVERY_AUTO_PIPELINE_NAME, {
     id: uid('call'), timestamp: new Date().toISOString(), outcomeId: null, outcomeLabel: def.label,
     isConversion: def.conversion, isNoAnswer: def.noAnswer, isSecondAttempt: false,
-    groupId: lead.callGroupId, isRecoveryCall: true
+    groupId: leadCallGroupIdToday(lead), isRecoveryCall: true
   });
-}
-
-function appendRecoveryCallToSession(callRecord) {
-  appendCallToAutoSession(RECOVERY_AUTO_PIPELINE_ID, RECOVERY_AUTO_PIPELINE_NAME, callRecord);
 }
 
 /**
@@ -3007,25 +2999,8 @@ function appendCallToAutoSession(pipelineId, pipelineName, callRecord) {
   autoSession.endedAt = new Date().toISOString();
 }
 
-/* Chiamate di follow-up dei lead Venditore nell'attività del giorno (restyling 17/10/2026,
- * decisione di Simone n. 9: "sono telefonate come quelle del Setter, quindi contano come
- * chiamate di Setting"). Le scrive lead.js (openFatto) quando la prossima azione fatta è
- * una 📞 Chiamata. Un recupero no show NON passa di qui: resta chiamata di recupero
- * (logRecoveryCall), così la stessa telefonata non conta due volte.
- * Sessione: quella aperta se c'è, altrimenti la sessione automatica "Follow-up Venditore".
- * Stesso lead lo STESSO giorno = 1 lead (groupId del giorno salvato sul lead,
- * callGroupId/callGroupDate); un altro giorno = lead nuovo. */
-const LEAD_FU_AUTO_PIPELINE_ID = 'followup-venditore-auto';
-const LEAD_FU_AUTO_PIPELINE_NAME = 'Follow-up Venditore';
-const LEAD_FU_CALL_LABELS = {
-  non_risposto: { label: 'Non risposto', noAnswer: true, conversion: false },
-  ha_risposto: { label: 'Ha risposto', noAnswer: false, conversion: false },
-  non_interessato: { label: 'Non interessato', noAnswer: false, conversion: false },
-  cliente: { label: 'Cliente', noAnswer: false, conversion: false },
-  appuntamento_fissato: { label: 'Appuntamento fissato', noAnswer: false, conversion: true }
-};
-
-/** groupId "di oggi" del lead Venditore: lo crea se manca o se è di un altro giorno. */
+/** groupId "di oggi" di una voce del Round Recupero: stesso lead lo stesso giorno = 1 lead,
+ * un altro giorno = lead nuovo. */
 function leadCallGroupIdToday(lead) {
   const todayKey = dateInputValue(new Date());
   if (!lead.callGroupId || lead.callGroupDate !== todayKey) {
@@ -3033,16 +3008,6 @@ function leadCallGroupIdToday(lead) {
     lead.callGroupDate = todayKey;
   }
   return lead.callGroupId;
-}
-
-function logLeadFollowUpCall(lead, outcome) {
-  const def = LEAD_FU_CALL_LABELS[outcome];
-  if (!def) return;
-  appendCallToAutoSession(LEAD_FU_AUTO_PIPELINE_ID, LEAD_FU_AUTO_PIPELINE_NAME, {
-    id: uid('call'), timestamp: new Date().toISOString(), outcomeId: null, outcomeLabel: def.label,
-    isConversion: def.conversion, isNoAnswer: def.noAnswer, isSecondAttempt: false,
-    groupId: leadCallGroupIdToday(lead), isLeadFollowUpCall: true
-  });
 }
 
 /**
@@ -3078,13 +3043,11 @@ function applyRecoveryOutcome(leadId, outcome) {
     lead.closedBy = 'utente';
     lead.lastInteractionAt = now;
   }
-  // No show Venditore: il lead segue l'esito (Freddo dopo 6, Perso, Manca...). "Da richiamare"
-  // lo aggiorna openRecoveryCallbackModal, che ha il giorno e l'ora del richiamo.
-  const msg = outcome === 'da_richiamare' ? '' : LeadCRM.onRecoveryOutcome(lead, outcome);
+  // No show Venditore: riga nello storico del lead, Perso se non è più interessato.
+  LeadCRM.onRecoveryOutcome(lead, outcome);
   db.recoveryRoundCurrentLeadId = null;
   persist();
   renderRecoveryRoundScreen();
-  if (msg) showToast(msg);
 }
 
 /**
@@ -3204,7 +3167,7 @@ function openRecoveryAppointmentModal(leadId) {
 }
 
 /* ============================================================================
- * Round Conferme — richiama sistematicamente gli appuntamenti Setter di DOMANI non
+ * Round Conferme — richiama sistematicamente gli appuntamenti Setter del giorno lavorativo dopo non
  * ancora confermati (presentedStatus diverso da 'confirmed24h'/'annullato'), richiesto
  * esplicitamente dall'utente per rendere più efficace la procedura di conferma 24h
  * prima dell'appuntamento. Due punti d'ingresso (vedi db.confirmRoundReturnMode):
@@ -3219,7 +3182,7 @@ function openRecoveryAppointmentModal(leadId) {
  * Le chiamate del round contano sempre come chiamate "vere" ma NON appartengono a
  * nessuna pipeline: finiscono in una sessione automatica giornaliera dedicata
  * ("Conferme", CONFIRM_AUTO_PIPELINE_ID) esattamente come le chiamate di richiamo fuori
- * sessione (vedi appendCallbackCallToSession) — così restano nelle statistiche del
+ * sessione (vedi appendCallToAutoSession) — così restano nelle statistiche del
  * giorno senza sporcare il mix di esiti della pipeline che si stava per chiamare.
  *
  * Un appuntamento chiamato 10 volte nello stesso giorno per confermarlo resta 1 LEAD
@@ -3310,33 +3273,7 @@ function appendConfirmCallToSession(callRecord) {
     createPipelineSession(db.confirmRoundPendingPipelineId);
     uiState.sessionMinimized = true;
   }
-  const live = sessionForNewCalls();
-  if (live) {
-    live.calls.push(roundCallAsSessionOutcome(live, callRecord));
-    return;
-  }
-  const todayKey = dateInputValue(new Date());
-  let autoSession = db.sessions.find(s => s.pipelineId === CONFIRM_AUTO_PIPELINE_ID && dateInputValue(s.startedAt) === todayKey);
-  if (!autoSession) {
-    db.sessionCounter += 1;
-    autoSession = {
-      id: uid('sess'),
-      number: db.sessionCounter,
-      pipelineId: CONFIRM_AUTO_PIPELINE_ID,
-      pipelineName: CONFIRM_AUTO_PIPELINE_NAME,
-      startedAt: new Date().toISOString(),
-      endedAt: new Date().toISOString(),
-      calls: [],
-      skips: 0,
-      retryCallsPending: false,
-      callAttemptsOnLead: 0,
-      pausedAt: null,
-      pausedTotalMs: 0
-    };
-    db.sessions.push(autoSession);
-  }
-  autoSession.calls.push(callRecord);
-  autoSession.endedAt = new Date().toISOString();
+  appendCallToAutoSession(CONFIRM_AUTO_PIPELINE_ID, CONFIRM_AUTO_PIPELINE_NAME, callRecord);
 }
 
 /**
@@ -4490,16 +4427,15 @@ function wireAppuntamentiEvents() {
   });
 
   appRoot.querySelectorAll('[data-scheduled-input]').forEach(input => {
-    input.addEventListener('change', () => {
+    wireDateInput(input, () => {
       const apt = db.appointments.find(x => x.id === input.dataset.scheduledInput);
-      if (!apt || !input.value) return;
+      if (!apt) return;
       // presentedAt era la vecchia data: se l'utente corregge la data, la segue
       // (altrimenti statistiche e commissioni restano sul giorno sbagliato).
       if (apt.presentedAt && apt.presentedAt === apt.scheduledAt) apt.presentedAt = input.value;
       apt.scheduledAt = input.value;
       persist();
-      renderAppuntamenti();
-    });
+    }, renderAppuntamenti);
   });
 
   appRoot.querySelectorAll('[data-set-presented-sel]').forEach(sel => {
@@ -4618,7 +4554,7 @@ function openClosingDataModal(apt, opts) {
     <label class="field">Nome del centro<input type="text" id="closeCentro" maxlength="120" value="${escapeHtml(centro)}" placeholder="Es. Centro Prova 1"></label>
     ${isSetter ? `<label class="field">Nome del venditore<input type="text" id="closeVenditore" maxlength="80" list="closeVenditoreList" value="${escapeHtml(apt.venditoreName || '')}" placeholder="A chi è passato l'appuntamento">${venditoreDatalistHtml('closeVenditoreList')}</label>` : ''}
     <div class="modal-actions">
-      <button class="btn-ghost" id="closeDataCancel">Annulla</button>
+      <button class="btn-ghost" id="closeDataCancel" data-dismiss>Annulla</button>
       <button class="btn-primary" id="closeDataSave">Segna chiuso</button>
     </div>
   `);
@@ -4768,13 +4704,13 @@ function openCallRecordingsModal() {
 
 /* ---------- Popup rate (installments) ---------- */
 
-function openInstallmentsModal(apptId, role) {
+function openInstallmentsModal(apptId) {
   const apt = db.appointments.find(x => x.id === apptId);
   if (!apt) return;
-  renderInstallmentsModal(apt, role);
+  renderInstallmentsModal(apt);
 }
 
-function renderInstallmentsModal(apt, role) {
+function renderInstallmentsModal(apt) {
   const returnToRoleScreen = () => renderRoute(); // Setter: pannello € della lista (il Venditore usa la scheda lead → Pagamenti)
   // Rata sintetica "Acconto" (dal cash collected, vedi getEffectiveInstallments):
   // mostrata per prima, bloccata (non cancellabile, importo non editabile qui — si
@@ -4809,7 +4745,7 @@ function renderInstallmentsModal(apt, role) {
     <button class="btn-ghost" id="btnAddInstallment">+ Aggiungi rata</button>
     <div class="installment-total-row"><span>Totale (acconto + rate)</span><span>€${round2(total)}</span></div>
     <div class="modal-actions">
-      <button class="btn-primary" data-close-modal="1">Chiudi</button>
+      <button class="btn-primary" data-close-modal="1" data-dismiss>Chiudi</button>
     </div>
   `);
   modalRoot.querySelectorAll('[data-close-modal]').forEach(b => b.addEventListener('click', () => { closeModal(); returnToRoleScreen(); }));
@@ -4841,21 +4777,25 @@ function renderInstallmentsModal(apt, role) {
     const inst = apt.installments.find(i => i.id === instId);
     row.querySelectorAll('[data-inst-field]').forEach(fieldEl => {
       const field = fieldEl.dataset.instField;
-      const evt = (fieldEl.type === 'checkbox') ? 'change' : 'change';
-      fieldEl.addEventListener(evt, () => {
+      if (fieldEl.type === 'date') {
+        wireDateInput(fieldEl, v => { inst[field] = v; persist(); }, null, () => {
+          // CORREZIONE (18/10, bug 8): una rata pagata ha sempre la data di pagamento
+          // (la commissione va a quel giorno). Campo svuotato → si rimette quella di prima, o oggi.
+          if (field === 'paidDate') {
+            inst.paidDate = inst.paidDate || dateInputValue(new Date());
+            fieldEl.value = dateInputValue(inst.paidDate);
+            showToast('La data di pagamento serve per una rata pagata: ho rimesso ' + fmtDate(inst.paidDate) + '.', true);
+          } else inst.dueDate = '';
+          persist();
+        });
+        return;
+      }
+      fieldEl.addEventListener('change', () => {
         if (field === 'label') inst.label = fieldEl.value;
         else if (field === 'amount') inst.amount = Math.max(0, parseFloat(fieldEl.value) || 0);
-        else if (field === 'dueDate') inst.dueDate = fieldEl.value;
         else if (field === 'paid') {
           inst.paid = fieldEl.checked;
           if (inst.paid && !inst.paidDate) inst.paidDate = dateInputValue(new Date());
-        } else if (field === 'paidDate') {
-          // CORREZIONE (18/10, bug 8): una rata pagata ha sempre la data di pagamento
-          // (la commissione va a quel giorno). Campo svuotato → si rimette quella di prima, o oggi.
-          if (inst.paid && !fieldEl.value) {
-            inst.paidDate = inst.paidDate || dateInputValue(new Date());
-            showToast('La data di pagamento serve per una rata pagata: ho rimesso ' + fmtDate(inst.paidDate) + '.', true);
-          } else inst.paidDate = fieldEl.value;
         }
 
         persist();
@@ -5320,6 +5260,13 @@ function renderSessioneAttiva() {
   // Lista appuntamenti fissati in sessione: si salva al cambio campo, senza ridisegnare
   // la schermata (così non si perde quello che stai scrivendo).
   appRoot.querySelectorAll('[data-sess-apt]').forEach(input => {
+    if (input.dataset.field === 'scheduledAt') {
+      wireDateInput(input, v => {
+        const apt = db.appointments.find(a => a.id === input.dataset.sessApt);
+        if (apt) { apt.scheduledAt = v; persist(); }
+      });
+      return;
+    }
     input.addEventListener('change', () => {
       const apt = db.appointments.find(a => a.id === input.dataset.sessApt);
       if (!apt) return;
@@ -5497,7 +5444,7 @@ function logCallAction(outcomeId) {
   // (vedi computeStats in utils.js) — un nuovo lead riceve un id nuovo, un tentativo di
   // richiamo immediato (isRetryAttempt) riusa quello del lead corrente. Serve anche per
   // collegare correttamente, più avanti nel tempo, l'eventuale chiamata di richiamo fatta
-  // da un lead "Da richiamare" (vedi logCallbackCall/appendCallbackCallToSession).
+  // da un lead "Da richiamare" (vedi logCallbackCall).
   let isOldLead = false;
   if (!isRetryAttempt) {
     const oldId = s.leadMode === 'vecchio' ? pickOldLeadGroupId(s) : null;
@@ -5671,7 +5618,7 @@ function openAppointmentSetModal(opts) {
       <input type="tel" id="apptSetPhone" placeholder="Per il WhatsApp delle conferme">
     </label>
     <div class="modal-actions">
-      <button class="btn-ghost" id="apptSetCancelBtn">Annulla</button>
+      <button class="btn-ghost" id="apptSetCancelBtn" data-dismiss>Annulla</button>
       <button class="btn-primary" id="apptSetConfirmBtn">Salva</button>
     </div>
   `);
@@ -5679,7 +5626,7 @@ function openAppointmentSetModal(opts) {
   const nameInput = document.getElementById('apptSetName');
   nameInput.focus();
 
-  document.getElementById('apptSetCancelBtn').addEventListener('click', closeModal);
+  document.getElementById('apptSetCancelBtn').addEventListener('click', () => { uiState.pendingApptCallId = null; closeModal(); });
   document.getElementById('apptSetConfirmBtn').addEventListener('click', () => {
     const name = nameInput.value.trim();
     const when = document.getElementById('apptSetWhen').value;
@@ -5704,7 +5651,7 @@ function openAppointmentSetModal(opts) {
     persist();
     closeModal();
     showToast('Appuntamento aggiunto al CRM.');
-    if (db.activeSession && location.hash.indexOf('sessione') !== -1) renderSessioneAttiva();
+    renderRoute();
   });
 }
 
@@ -5838,52 +5785,13 @@ function endSessionAction() {
 // Pipeline "virtuale" usata per le chiamate di richiamo fatte SENZA una sessione attiva in
 // quel momento (es. si richiama il giorno dopo, da Setting): non esiste in db.pipelines,
 // serve solo per avere una sessione in cui accodare la chiamata ai fini delle statistiche
-// (chiamate fatte/lead contattati del giorno) — vedi appendCallbackCallToSession.
+// (chiamate fatte/lead contattati del giorno) — vedi appendCallToAutoSession.
 const CALLBACK_AUTO_PIPELINE_ID = 'richiami-auto';
 const CALLBACK_AUTO_PIPELINE_NAME = 'Richiami';
 
 // Tentativi per le chiamate di richiamo: prima "doppio squillo"; dal 30/11 tre squilli
 // per tutti i richiami (Simone), come MAX_CALL_ATTEMPTS (3) delle sessioni normali.
 const CALLBACK_MAX_CALL_ATTEMPTS = 3;
-
-/**
- * Aggiunge una chiamata di richiamo alla sessione "giusta" ai fini delle statistiche:
- * - se c'è una sessione attiva in questo momento (db.activeSession, qualunque pipeline),
- *   la chiamata entra lì, esattamente come una chiamata normale;
- * - altrimenti entra nella sessione automatica "Richiami" DI OGGI (una per giorno,
- *   creata al bisogno) in db.sessions, così compare comunque nelle statistiche del
- *   giorno in cui la fai davvero, non in quelle della sessione/giorno in cui il lead
- *   era stato originariamente creato.
- */
-function appendCallbackCallToSession(callRecord) {
-  const live = sessionForNewCalls();
-  if (live) {
-    live.calls.push(callRecord);
-    return;
-  }
-  const todayKey = dateInputValue(new Date());
-  let autoSession = db.sessions.find(s => s.pipelineId === CALLBACK_AUTO_PIPELINE_ID && dateInputValue(s.startedAt) === todayKey);
-  if (!autoSession) {
-    db.sessionCounter += 1;
-    autoSession = {
-      id: uid('sess'),
-      number: db.sessionCounter,
-      pipelineId: CALLBACK_AUTO_PIPELINE_ID,
-      pipelineName: CALLBACK_AUTO_PIPELINE_NAME,
-      startedAt: new Date().toISOString(),
-      endedAt: new Date().toISOString(),
-      calls: [],
-      skips: 0,
-      retryCallsPending: false,
-      callAttemptsOnLead: 0,
-      pausedAt: null,
-      pausedTotalMs: 0
-    };
-    db.sessions.push(autoSession);
-  }
-  autoSession.calls.push(callRecord);
-  autoSession.endedAt = new Date().toISOString();
-}
 
 /** Avvia il flusso "Chiama" per un lead "Da richiamare": decide il groupId da usare per
  * questa chiamata (vedi commento su computeStats in utils.js) e apre la schermata. */
@@ -5901,7 +5809,9 @@ function startCallbackCall(callbackId) {
   const cb = (db.callbacks || []).find(c => c.id === callbackId);
   if (!cb) return;
   const todayKey = dateInputValue(new Date());
-  cb.inCallGroupId = (cb.createdDateKey === todayKey && cb.leadGroupId) ? cb.leadGroupId : uid('lead');
+  // Già chiamato oggi ("Esci" e poi di nuovo "Chiama"): stesso giorno = stesso lead.
+  const calledToday = cb.inCallGroupId && cb.lastCalledAt && dateInputValue(new Date(cb.lastCalledAt)) === todayKey;
+  if (!calledToday) cb.inCallGroupId = (cb.createdDateKey === todayKey && cb.leadGroupId) ? cb.leadGroupId : uid('lead');
   cb.inCallAttempts = 0;
   cb.inCallRetryPending = false;
   cb.inCallChecklist = {}; // checklist della richiamata: parte vuota (5.4.3)
@@ -6001,7 +5911,7 @@ function renderCallbackCallScreen() {
 /**
  * Esito di una chiamata di richiamo. Stessa logica di base di logCallAction (richiamo
  * immediato su "nessuna risposta", fino a CALLBACK_MAX_CALL_ATTEMPTS), con due differenze:
- * - la chiamata viene accodata alla sessione "giusta" (vedi appendCallbackCallToSession),
+ * - la chiamata viene accodata alla sessione "giusta" (vedi appendCallToAutoSession),
  *   non necessariamente a db.activeSession;
  * - se l'esito finale è di nuovo "Da richiamare", NON si esce: si riapre la tendina per
  *   riprogrammare il richiamo (il lead resta 'pending'). Per qualunque altro esito finale
@@ -6040,7 +5950,7 @@ function logCallbackCall(outcomeId) {
   };
   // Fissata in Chatting: conta come chiamata di Chatting (Simone, 22/12).
   if (cb.chattingLeadId) appendCallToAutoSession('chatting-auto', 'Chatting', callRecord);
-  else appendCallbackCallToSession(callRecord);
+  else appendCallToAutoSession(CALLBACK_AUTO_PIPELINE_ID, CALLBACK_AUTO_PIPELINE_NAME, callRecord);
 
   cb.callCount = (cb.callCount || 0) + 1;
   cb.lastCalledAt = callRecord.timestamp;
@@ -6161,7 +6071,7 @@ function openCallbackModal(opts) {
       <div class="chip-select-row">
         <button class="chip-select" data-quick-time="10m">Fra 10 minuti</button>
         <button class="chip-select active" data-quick-time="1h">Fra 1 ora</button>
-        <button class="chip-select" data-quick-time="afternoon">Oggi pomeriggio</button>
+        ${new Date().getHours() < 15 ? '<button class="chip-select" data-quick-time="afternoon">Oggi pomeriggio</button>' : ''}
         <button class="chip-select" data-quick-time="tomorrow">Domani</button>
         <button class="chip-select" data-quick-time="nextweek">Settimana prossima</button>
         <button class="chip-select" data-quick-time="custom">Data/ora personalizzata</button>
@@ -6169,7 +6079,7 @@ function openCallbackModal(opts) {
     </div>
     <label class="field">Data e ora richiamo<input type="datetime-local" id="cbWhen" value="${defaultWhen}"></label>
     <div class="modal-actions">
-      <button class="btn-ghost" id="cbCancelBtn">Annulla</button>
+      <button class="btn-ghost" id="cbCancelBtn" data-dismiss>Annulla</button>
       <button class="btn-primary" id="cbConfirmBtn">Salva</button>
     </div>
   `);
@@ -6553,7 +6463,12 @@ function onCallbackNotifyClick(e) {
 function startCallbackNotifications() {
   if (callbackNotifyTimer) return;
   // Lo stesso giro controlla anche se è cambiato il giorno con una sessione aperta (bug 6).
-  callbackNotifyTimer = setInterval(() => { refreshCallbackNotifications(); renderStaleSessionBanner(); }, CALLBACK_NOTIFY_EVERY_MS);
+  callbackNotifyTimer = setInterval(() => {
+    refreshCallbackNotifications();
+    renderStaleSessionBanner();
+    // Avviso conferme: compare alle 18 anche restando fermi sulla stessa pagina.
+    if (!document.getElementById('confirmAlertBanner')) renderConfirmAlertBanner();
+  }, CALLBACK_NOTIFY_EVERY_MS);
   callbackNotifyRoot(); // Invio e spazio li gestisce il pulsante stesso
   refreshCallbackNotifications();
 }
@@ -6657,7 +6572,7 @@ function openEditCallbackModal(callbackId, onDone) {
     <label class="field">Telefono<input type="text" id="cbEditPhone" value="${escapeHtml(cb.phone || '')}"></label>
     <label class="field">Data e ora richiamo<input type="datetime-local" id="cbEditWhen" value="${whenVal}"></label>
     <div class="modal-actions">
-      <button class="btn-ghost" id="cbEditCancel">Annulla</button>
+      <button class="btn-ghost" id="cbEditCancel" data-dismiss>Annulla</button>
       <button class="btn-primary" id="cbEditSave">Salva</button>
     </div>
   `);
@@ -6670,6 +6585,7 @@ function openEditCallbackModal(callbackId, onDone) {
     cb.leadName = name;
     cb.phone = document.getElementById('cbEditPhone').value.trim() || null;
     if (when) cb.scheduledAt = when;
+    cb.updatedAt = new Date().toISOString(); // con due dispositivi vince la modifica più recente
     persist();
     closeModal();
     showToast('Dati del lead aggiornati.');
@@ -6685,7 +6601,9 @@ let npDraft = null;
 
 /* Finestre modali (CORREZIONE 18/10, bug 9): role="dialog" + aria-modal, titolo collegato,
  * il fuoco entra nella finestra (primo campo, o la finestra stessa), Tab gira dentro,
- * Esc la chiude (come il clic fuori), e alla chiusura il fuoco torna dov'era. */
+ * Esc la chiude (come il clic fuori), e alla chiusura il fuoco torna dov'era.
+ * Se il tasto Annulla/Chiudi fa qualcosa di più che chiudere, gli si mette data-dismiss:
+ * Esc e clic fuori lo premono al posto dell'utente. */
 let modalReturnFocus = null;
 const MODAL_FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
@@ -6694,7 +6612,7 @@ function openModal(html) {
   if (!reopening) modalReturnFocus = document.activeElement;
   modalRoot.innerHTML = `<div class="modal-overlay" id="modalOverlay"><div class="modal-box" role="dialog" aria-modal="true" tabindex="-1">${html}</div></div>`;
   document.getElementById('modalOverlay').addEventListener('click', (e) => {
-    if (e.target.id === 'modalOverlay') closeModal();
+    if (e.target.id === 'modalOverlay') dismissModal();
   });
   const box = modalRoot.querySelector('.modal-box');
   const title = box.querySelector('h1, h2, h3, h4');
@@ -6709,6 +6627,11 @@ function openModal(html) {
   let finePointer = true;
   try { finePointer = window.matchMedia('(pointer: fine)').matches; } catch (e) { /* niente */ }
   try { ((finePointer && !reopening && first) || box).focus({ preventScroll: true }); } catch (e) { /* niente */ }
+}
+
+function dismissModal() {
+  const btn = modalRoot.querySelector('[data-dismiss]');
+  if (btn) btn.click(); else closeModal();
 }
 
 function closeModal() {
@@ -6726,7 +6649,7 @@ document.addEventListener('keydown', e => {
   if (!box) return;
   if (e.key === 'Escape') {
     e.preventDefault();
-    closeModal();
+    dismissModal();
     return;
   }
   if (e.key !== 'Tab') return;
@@ -6737,6 +6660,36 @@ document.addEventListener('keydown', e => {
   else if (e.shiftKey && (document.activeElement === firstEl || document.activeElement === box)) { e.preventDefault(); lastEl.focus(); }
   else if (!e.shiftKey && document.activeElement === lastEl) { e.preventDefault(); firstEl.focus(); }
 });
+
+/**
+ * Campo data scritto da tastiera: il browser manda "change" a ogni cifra che dà una data
+ * valida (es. il mese 1 mentre si scrive 12). Quindi: onValue salva ogni valore buono senza
+ * ridisegnare, onDone (ridisegno) solo quando si esce dal campo o si preme Invio. Campo
+ * lasciato vuoto → onEmpty, o se manca torna l'ultima data buona.
+ */
+function wireDateInput(input, onValue, onDone, onEmpty) {
+  let good = input.value, changed = false;
+  input.addEventListener('change', () => {
+    if (!input.value || input.value === good) return;
+    good = input.value;
+    changed = true;
+    onValue(good);
+  });
+  input.addEventListener('keydown', e => { if (e.key === 'Enter') input.blur(); });
+  input.addEventListener('blur', () => {
+    if (!input.value) { if (onEmpty) onEmpty(); else input.value = good; good = input.value; }
+    if (!changed || !onDone) return;
+    changed = false;
+    // Il clic che ha fatto uscire dal campo deve arrivare al suo tasto prima del ridisegno.
+    setTimeout(() => { if (input.isConnected && !isTypingInPage()) onDone(); }, 250);
+  });
+}
+/** true se nella pagina (non in una finestra) si sta scrivendo: ridisegnare farebbe perdere il testo. */
+function isTypingInPage() {
+  const el = document.activeElement;
+  return (!!el && appRoot.contains(el) && /^(INPUT|TEXTAREA)$/.test(el.tagName) && !/^(checkbox|radio|button)$/.test(el.type))
+    || [...appRoot.querySelectorAll('textarea')].some(t => t.value !== t.defaultValue);
+}
 
 /**
  * Conferma "sì/no" nello stile della pagina, al posto di window.confirm().
@@ -7235,10 +7188,19 @@ function onCloudMerged(info) {
   // Le due copie possono avere ognuna la sua voce del round per lo stesso appuntamento.
   mergeDuplicateRecoveryEntries(db.recoveryRound);
   Storage.save(db);
-  if (!modalRoot.innerHTML.trim()) renderRoute();
+  renderAfterMerge();
+  if (info && !info.hadChanges && !info.unsafe) { showToast('Dati aggiornati da un altro dispositivo.'); return; }
   showToast(info && info.unsafe
     ? 'Dati aggiornati da un altro dispositivo: dove non si potevano unire ho tenuto quelli online.'
     : 'Ho unito le modifiche fatte su un altro dispositivo.', !!(info && info.unsafe));
+}
+
+/** Ridisegna appena si può: con una finestra aperta o un testo a metà si aspetta. */
+let mergeRenderTimer = null;
+function renderAfterMerge() {
+  clearTimeout(mergeRenderTimer);
+  if (modalRoot.innerHTML.trim() || isTypingInPage()) mergeRenderTimer = setTimeout(renderAfterMerge, 1000);
+  else if (!tabBlocked) renderRoute();
 }
 
 /* ---------- Una scheda sola (CORREZIONE 18/10, bug 1) ----------
@@ -7295,8 +7257,11 @@ if (tabChannel) tabChannel.onmessage = e => onOtherTabMessage(e.data);
 window.addEventListener('storage', e => { if (e.key === TAB_KEY && e.newValue) onOtherTabMessage(e.newValue); });
 // Uscendo dalla pagina (o passando a un'altra app sul telefono) prova a inviare subito.
 document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'hidden' && CloudSync.session) CloudSync.flush();
+  if (!CloudSync.session || !dbLoaded) return;
+  if (document.visibilityState === 'hidden') CloudSync.flush();
+  else CloudSync.refresh();
 });
+window.addEventListener('focus', () => { if (CloudSync.session && dbLoaded) CloudSync.refresh(); });
 
 applyTheme(db.settings);
 bootApp();
@@ -7380,6 +7345,9 @@ async function startForUser() {
     appRoot.innerHTML = '<div class="text-dim" style="padding:60px 16px; text-align:center;">Non riesco a caricare i dati (manca la rete?). Ricarica la pagina tra poco.</div>';
     return;
   }
+  // Un'altra scheda aperta mentre questa caricava: il suo annuncio era arrivato troppo presto.
+  try { onOtherTabMessage(localStorage.getItem(TAB_KEY)); } catch (e) { /* senza localStorage resta il canale */ }
+  if (tabBlocked) return;
   document.getElementById('btnAccount').title = 'Account: ' + CloudSync.session.user.email;
   if (closeGhostRecoveryEntries()) persist();
   applyTheme(db.settings);

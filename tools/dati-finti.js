@@ -197,7 +197,7 @@ workDays.forEach((day, di) => {
 });
 
 /* Sessioni automatiche del giorno (vedi app.js: appendConfirmCallToSession,
- * appendCallbackCallToSession, appendRecoveryCallToSession). */
+ * appendCallToAutoSession). */
 function autoSession(pipelineId, pipelineName, day, startHm, calls) {
   const s = newSession(pipelineId, pipelineName, day, startHm);
   delete s.currentLeadGroupId;

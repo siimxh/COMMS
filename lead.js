@@ -16,13 +16,15 @@
  *   legge e li scrive lì.
  * - Interruttore "Parte Venditore" in 👤 Account (db.settings.venditoreOn, per utente).
  * - No show / annullato (Simone, 24/10): il lead va nel Round Recupero Venditore e si richiama
- *   solo da lì (l.next = "🔁 Recupero no show" resta come segno interno: inRecoveryRound). Gli
- *   esiti del round aggiornano il lead (onRecoveryOutcome: Non più interessato = Perso);
+ *   solo da lì (inRecoveryRound). Gli esiti del round aggiornano il lead (onRecoveryOutcome: Non più interessato = Perso);
  *   "Appuntamento fissato" crea l'appuntamento Venditore del lead (addApptFromRecovery).
  *
  * Dati: db.leads[] (vedi storage.js) e apt.leadId sugli appuntamenti Venditore. Salvati
  * online nella tabella "lead" (o nella riga "stato" finché la tabella non c'è, vedi
  * cloud-sync.js).
+ *
+ * Campi dei lead vecchi che il tool non usa più (restano salvati e basta): next, promises,
+ * fuNoAnswer. wasFollowUp invece serve a "Chiuse in follow-up" nelle Statistiche.
  *
  * Tutto il codice sta dentro LeadCRM per non scontrarsi con i nomi di app.js. Usa le
  * funzioni globali del tool (openModal, closeModal, showToast, persist, escapeHtml,
@@ -35,18 +37,12 @@ const LeadCRM = (function () {
   const STATI = ['Nuovo', 'Trattativa', 'Follow-up', 'Cliente', 'Perso', 'Freddo'];
   const STATO_LABEL = { 'Nuovo': 'Nuovo', 'Trattativa': 'In trattativa', 'Follow-up': 'Follow-up', 'Cliente': 'Cliente', 'Perso': 'Perso', 'Freddo': 'Freddo' };
   const APERTI = ['Nuovo', 'Trattativa', 'Follow-up'];
-  const AZIONI = {
-    // Simone, 24/10: tre tipi di follow-up. "Audio WhatsApp" e "Mandare contratto" non ci sono
-    // più: chi li aveva passa a 💬 WhatsApp (migrateOldNextTypes).
-    chiamata: { i: '📞', l: 'Chiamata' }, whatsapp: { i: '💬', l: 'Messaggio WhatsApp' }, contenuto: { i: '🎬', l: 'Mandare contenuto' },
-    recupero: { i: '🔁', l: 'Recupero no show' }
-  };
-  // Icona outline delle righe nelle Task della Dashboard (app.js TASK_ICONS).
+  const RECUPERO = 'Recupero no show'; // testo nello storico del lead
   const GG = ['domenica', 'lunedì', 'martedì', 'mercoledì', 'giovedì', 'venerdì', 'sabato'];
-  
+
   const ui = { leadFilter: 'aperti', search: '', leadTab: 'storico' };
 
-  /* ===================== Date (sempre ora locale, vedi CLAUDE.md sezione 5) ===================== */
+  /* ===================== Date (sempre ora locale, vedi CLAUDE.md) ===================== */
   const pad = n => String(n).padStart(2, '0');
   const TODAY = () => dateInputValue(new Date());
   const NOWV = () => localDateTimeValue(new Date());
@@ -117,16 +113,16 @@ const LeadCRM = (function () {
     else if ((m = s.match(/^(.*?)\s+(OB)\s*$/i))) { s = m[1]; setter = 'OB'; }
     setter = setter.toLowerCase() === 's' ? 's' : setter.toUpperCase();
     // TUTTO MAIUSCOLO -> Iniziali Maiuscole (più leggibile); il resto resta com'è.
-    if (s && s === s.toUpperCase() && /[A-Z]/.test(s)) s = s.toLowerCase().replace(/(^|[\s'’-])(\p{L})/gu, (x, a, b) => a + b.toUpperCase());
+    if (s && s === s.toUpperCase() && /[A-Z]/.test(s)) s = s.toLowerCase().replace(/(^|[\s'’-])(\p{L})/gu, (_, a, b) => a + b.toUpperCase());
     return { name: s.trim(), setter };
   }
-  const normName = s => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+  const normName = s => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
   const phoneKey = p => { const d = String(p || '').replace(/\D/g, ''); return d.length >= 8 ? d.slice(-9) : ''; };
 
   function newLead(o) {
     return Object.assign({
       id: uid('lead'), name: '', centro: '', city: '', phone: '', email: '', setter: '',
-      stato: 'Nuovo', next: null, promises: [], history: [], fuNoAnswer: 0, wasFollowUp: false,
+      stato: 'Nuovo', history: [], wasFollowUp: false,
       createdAt: new Date().toISOString()
     }, o);
   }
@@ -139,14 +135,7 @@ const LeadCRM = (function () {
     const st = last.dealStage;
     if (st === 'chiuso' || st === 'contratto_firmato') l.stato = 'Cliente';
     else if (st === 'perso' || st === 'non_in_target') l.stato = 'Perso';
-    else if (st === 'trattativa') {
-      l.stato = 'Trattativa';
-      if (last.nextFollowUpDate) l.next = { type: 'chiamata', date: last.nextFollowUpDate, time: '', note: 'Follow-up (dalla tabella appuntamenti)' };
-    } else if (st === 'no_show' || st === 'annullato') {
-      l.stato = 'Nuovo';
-      const inRound = (db.recoveryRound || []).some(r => r.sourceAppointmentId === last.id && r.status === 'active');
-      if (inRound) l.next = { type: 'recupero', date: TODAY(), time: '', note: 'Nel Round Recupero: richiamare per fissare di nuovo' };
-    }
+    else l.stato = st === 'trattativa' ? 'Trattativa' : 'Nuovo';
     if (pendingAppt(l)) l.stato = l.stato === 'Cliente' || l.stato === 'Perso' ? l.stato : (svoltiCount(l) ? 'Trattativa' : 'Nuovo');
   }
 
@@ -177,24 +166,7 @@ const LeadCRM = (function () {
       changed = true;
     });
     created.forEach(initialStateFromAppts);
-    if (migrateOldNextTypes()) changed = true;
     if (moveApptExtras()) changed = true;
-    if (syncRecoveryNext()) changed = true;
-    return changed;
-  }
-
-  /** "📅 Fissare appuntamento" non c'è più (Simone, 18/10/2026): chi l'aveva salvata come
-   * prossima azione passa a "📞 Chiamata" con la stessa data e ora. apptAt resta: il
-   * "Fatto" lo propone già nel campo "Appuntamento fissato per". */
-  function migrateOldNextTypes() {
-    let changed = false;
-    leads().forEach(l => {
-      if (l.next && l.next.type === 'appuntamento') { l.next.type = 'chiamata'; changed = true; }
-      if (l.next && (l.next.type === 'audio' || l.next.type === 'contratto')) {
-        if (l.next.type === 'contratto' && !l.next.note) l.next.note = 'Mandare contratto';
-        l.next.type = 'whatsapp'; changed = true;
-      }
-    });
     return changed;
   }
 
@@ -209,11 +181,7 @@ const LeadCRM = (function () {
       });
       if ((a.notes || []).length) { a.notes = []; changed = true; }
       if (a.nextFollowUpDate) {
-        const d = a.nextFollowUpDate;
-        if (isOpen(l) && !l.next && !pendingAppt(l)) {
-          l.next = { type: 'chiamata', date: d, time: '', note: 'Follow-up (dalla tabella appuntamenti)' };
-          addHistory(l, { k: 'stato', t: 'Follow-up per ' + fmtShort(d), s: 'dalla tabella appuntamenti' });
-        } else addHistory(l, { k: 'nota', t: 'Follow-up segnato in tabella per ' + fmtShort(d), s: l.next ? 'la prossima azione era già impostata, non l\'ho cambiata' : '' });
+        addHistory(l, { k: 'nota', t: 'Follow-up segnato in tabella per ' + fmtShort(a.nextFollowUpDate) });
         a.nextFollowUpDate = null; changed = true;
       }
     });
@@ -227,33 +195,27 @@ const LeadCRM = (function () {
       const a = db.appointments.find(x => x.id === r.sourceAppointmentId); return a && a.leadId === l.id;
     })()) || null;
   }
-  /** true = il lead aspetta il Round Recupero: la prossima azione è il recupero e la voce è
-   * nel round. Non compare nelle Task (un posto solo: il round, Simone 24/10). */
-  const inRecoveryRound = l => !!(l.next && l.next.type === 'recupero' && recoveryEntryFor(l));
+  /** true = il lead è aperto e aspetta nel Round Recupero. Non compare nelle Task (un posto
+   * solo: il round, Simone 24/10). */
+  const inRecoveryRound = l => isOpen(l) && !!recoveryEntryFor(l);
   /** Lead Venditore di una voce del round (o null). */
   function leadOfEntry(entry) {
     if (!entry || entry.sourceRole !== 'venditore') return null;
     const a = db.appointments.find(x => x.id === entry.sourceAppointmentId);
     return (a && a.leadId && leadById(a.leadId)) || null;
   }
-  /** Esito del Round Recupero su una voce Venditore: il lead segue (Simone, 24/10). Solo lead
-   * aperti (un Cliente che salta un appuntamento resta com'è). Ritorna un testo per il
-   * messaggio in basso, o ''.
-   * - non_risposto: un follow-up senza risposta; al 6° il lead è Freddo ed esce dal round;
-   * - non_interessato: il lead è Perso;
-   * - rimosso: niente prossima azione ("Manca" nelle Task: decide Simone). */
+  /** Esito del Round Recupero su una voce Venditore: riga nello storico del lead, e con "non
+   * più interessato" il lead è Perso (Simone, 24/10). Solo lead aperti: un Cliente che salta un
+   * appuntamento resta com'è. Quante volte non risponde non cambia lo stato del lead. */
   function onRecoveryOutcome(entry, outcome) {
     const l = leadOfEntry(entry);
-    if (!l || !isOpen(l)) return '';
-    const T = { non_risposto: 'non ha risposto', non_interessato: 'non più interessato', rimosso: 'tolto dal round' };
-    if (!T[outcome]) return '';
-    addHistory(l, { k: 'azione', t: AZIONI.recupero.l + ' · ' + T[outcome], s: 'Round Recupero' });
-    let msg = '';
+    const testo = { non_risposto: 'non ha risposto', non_interessato: 'non più interessato', rimosso: 'tolto dal round' }[outcome];
+    if (!l || !isOpen(l) || !testo) return;
+    addHistory(l, { k: 'azione', t: RECUPERO + ' · ' + testo, s: 'Round Recupero' });
     if (outcome === 'non_interessato') {
       addHistory(l, { k: 'stato', t: 'Stato: Perso', s: 'non più interessato (Round Recupero)' });
-      l.stato = 'Perso'; l.next = null;
-    } else if (outcome === 'rimosso') l.next = null;
-    return msg;
+      l.stato = 'Perso';
+    }
   }
   /** "Appuntamento fissato" dal round su un no show Venditore (Simone, 24/10): nuovo
    * appuntamento Venditore sullo stesso lead (non più un appuntamento Setter). Ritorna
@@ -262,24 +224,9 @@ const LeadCRM = (function () {
     const l = isOn() && leadOfEntry(entry);
     if (!l) return null;
     const apt = addApptToLead(l, when, '');
-    addHistory(l, { k: 'azione', t: AZIONI.recupero.l + ' · appuntamento fissato', s: 'Round Recupero · ' + fmtDT(when) });
+    addHistory(l, { k: 'azione', t: RECUPERO + ' · appuntamento fissato', s: 'Round Recupero · ' + fmtDT(when) });
     return apt;
   }
-  /** Un lead aperto con un no show da recuperare ha sempre una prossima azione. */
-  function syncRecoveryNext() {
-    let changed = false;
-    leads().forEach(l => {
-      if (isOpen(l) && !l.next && !pendingAppt(l) && recoveryEntryFor(l)) { l.next = recoveryNext(); changed = true; }
-    });
-    return changed;
-  }
-  /** No show segnato su un appuntamento futuro (Simone, 24/10): il recupero parte dal giorno e
-   * dall'ora dell'appuntamento (nel round compare solo dopo, isFutureNoShowEntry in app.js). */
-  const recoveryNext = apt => {
-    const at = apt && apt.dealStage === 'no_show' && String(apt.scheduledAt || '');
-    const future = at && new Date(at).getTime() > Date.now();
-    return { type: 'recupero', date: future ? at.slice(0, 10) : TODAY(), time: future ? at.slice(11, 16) : '', note: 'Richiamare per fissare di nuovo' };
-  };
   /** Il lead è uscito dal giro (cliente, perso, freddo, nuovo appuntamento): la voce del round si chiude. */
   function closeRecovery(l, status, apptId) {
     const r = recoveryEntryFor(l); if (!r) return;
@@ -287,122 +234,61 @@ const LeadCRM = (function () {
     if (apptId) r.resolvedAppointmentId = apptId;
     r.lastInteractionAt = new Date().toISOString();
   }
-  /** No show / annullato su un appuntamento del lead: si riparte dal recupero. */
-  function startRecovery(l, apt) {
-    if (!isOpen(l)) { if (l.stato === 'Cliente') return; addHistory(l, { k: 'stato', t: 'Stato: Nuovo', s: 'riaperto dopo il no show' }); l.stato = 'Nuovo'; }
-    l.next = recoveryNext(apt);
-    l.fuNoAnswer = 0;
-  }
-
-  /* ---------- Prossima azione di prima (esito sbagliato e poi corretto) ----------
-   * Simone, 19/10: "se lo tolgo deve tornare com'era". Un esito che chiude il lead o ne cambia
-   * la prossima azione (Chiuso, Contratto firmato, Perso, Non in target, No show, Annullato)
-   * salva sul lead una copia di prima: l.prevNext = { next, fuNoAnswer, wasFollowUp, stato,
-   * apptId, at, after, afterFu } (after/afterFu = come li ha lasciati l'esito). Se quell'esito
-   * viene corretto e il lead torna aperto, la prossima azione di prima torna (se la sua
-   * data è passata, spostata a oggi: Simone 24/10), con il contatore dei follow-up. Se intanto la
-   * prossima azione è stata cambiata (a mano o con un "Fatto"), non si tocca niente. */
-  const STATO_A_MANO = { id: 'stato-a-mano' }; // copia fatta cambiando a mano lo stato del lead
+  /* ---------- Esito sbagliato e poi corretto ----------
+   * Simone, 19/10: "se lo tolgo deve tornare com'era". Un esito che cambia lo stato del lead
+   * salva quello di prima: l.prevStato = { apptId, stato, after } (after = come l'ha lasciato
+   * l'esito). Si usa una volta sola, e solo se nessuno ha cambiato lo stato a mano nel frattempo.
+   * l.prevNext è la copia fatta dalle versioni prima del 26/12: stessi apptId e stato. */
   const WRONG_STAGES = ['chiuso', 'contratto_firmato', 'perso', 'non_in_target', 'no_show', 'annullato'];
-  const nextKey = n => JSON.stringify(n || null);
-  const clone = o => (o ? JSON.parse(JSON.stringify(o)) : null);
-  /** true = il lead è ancora come l'ha lasciato l'esito salvato nella copia. */
-  const prevNextUntouched = (l, p) => nextKey(l.next) === nextKey(p.after) && (l.fuNoAnswer || 0) === (p.afterFu || 0);
-  /** Prima di un esito "che chiude": salva la copia. Se c'è già una copia per lo stesso
-   * appuntamento e nessuno ha toccato il lead (es. Chiuso → Perso), resta quella più vecchia. */
-  function savePrevNext(l, apt) {
-    const p = l.prevNext;
-    if (p && p.apptId === apt.id && prevNextUntouched(l, p)) return;
-    l.prevNext = { next: clone(l.next), fuNoAnswer: l.fuNoAnswer || 0, wasFollowUp: !!l.wasFollowUp, stato: l.stato, apptId: apt.id, at: new Date().toISOString() };
-  }
-  /** Dopo l'esito: ricorda come l'ha lasciato (per capire poi se è stato toccato). */
-  function markPrevNextAfter(l, apt) {
-    const p = l.prevNext; if (!p || p.apptId !== apt.id) return;
-    p.after = clone(l.next); p.afterFu = l.fuNoAnswer || 0;
-  }
-  /** Copia valida per correggere l'esito di questo appuntamento, o null. */
-  function prevNextFor(l, apt) {
-    const p = l.prevNext;
-    return p && p.apptId === apt.id && prevNextUntouched(l, p) ? p : null;
-  }
-  /** Rimette prossima azione e contatori di prima. Se prima non c'era una prossima azione,
-   * resta la regola di oggi (solo i contatori tornano). keepCounters = lascia i contatori. */
-  function restorePrevNext(l, p, keepCounters) {
-    if (!keepCounters) { l.fuNoAnswer = p.fuNoAnswer || 0; l.wasFollowUp = !!p.wasFollowUp; }
-    if (p.next) {
-      l.next = clone(p.next);
-      // Simone, 24/10: se la sua data è già passata torna spostata a oggi (stessa ora), non scaduta.
-      if (l.next.date && l.next.date < TODAY()) l.next.date = TODAY();
-      addHistory(l, { k: 'stato', t: 'Ripristinata la prossima azione di prima', s: actLabel(l.next) + (l.next.date ? ' · ' + fmtShort(l.next.date) : '') });
-    }
+  function prevStatoFor(l, apt) {
+    const p = l.prevStato || l.prevNext;
+    return p && p.apptId === apt.id && (!l.prevStato || p.after === l.stato) ? p : null;
   }
 
-  /** Da chiamare quando cambia lo stato di un appuntamento (scheda lead → Appuntamenti):
-   * il lead segue (chiuso -> Cliente, perso -> Perso, no show -> Recupero...). */
+  /** Da chiamare quando cambia l'esito di un appuntamento Venditore (dopo applyDealStage): il
+   * lead segue. Chiuso → Cliente, Perso / Non in target → Perso, No show / Annullato → riaperto se
+   * era Perso o Freddo. prevStage = esito di prima, per capire se si sta correggendo un errore. */
   function onDealStageChanged(apt, prevStage) {
     if (!apt || apt.role !== 'venditore') return;
     const st = apt.dealStage;
-    const isWrong = WRONG_STAGES.includes(st);
-    // Esito "che chiude": copia di prima. Prima di ensureLeads, che a un lead senza prossima
-    // azione con un no show nel round mette subito "🔁 Recupero" (non è l'azione di prima).
+    const LOST = ['perso', 'non_in_target'], MISSED = ['no_show', 'annullato'];
+    // Prima di ensureLeads: un lead che nasce adesso non ha uno stato "di prima".
     const l0 = apt.leadId && leadById(apt.leadId);
-    if (isWrong && l0) savePrevNext(l0, apt);
+    // Chiuso → Perso sullo stesso appuntamento: resta la copia più vecchia.
+    const before = l0 ? (prevStatoFor(l0, apt) || { stato: l0.stato }).stato : null;
     ensureLeads();
     const l = leadById(apt.leadId); if (!l) return;
-    // Esito corretto: la copia, se il lead non è stato toccato.
-    const prevCopy = isWrong ? null : prevNextFor(l, apt);
-    // CORREZIONE (Simone, 19/10: "se lo tolgo deve tornare com'era"): Chiuso / Contratto
-    // firmato o Perso / Non in target messo per errore e poi cambiato dalla tendina. Prima il
-    // lead restava Cliente (o Perso). Torna aperto se:
-    // - era Cliente per questo appuntamento e non resta nessun appuntamento chiuso;
-    // - era Perso per questo appuntamento (l'ultimo con un esito).
-    // In trattativa se ha appuntamenti svolti, se no Nuovo; Follow-up se lo era prima
-    // dell'esito sbagliato (copia l.prevNext). La prossima azione di prima torna più sotto.
-    const LOST = ['perso', 'non_in_target'];
-    const wasClosedStage = prevStage === 'chiuso' || prevStage === 'contratto_firmato';
-    const undoClient = l.stato === 'Cliente' && wasClosedStage && !isClosedAppt(apt) && !apptsOf(l).some(isClosedAppt);
+    const copy = prevStatoFor(l, apt);
+    const setStato = (to, why) => {
+      if (to !== l.stato) addHistory(l, { k: 'stato', t: 'Stato: ' + STATO_LABEL[to], s: why });
+      l.stato = to;
+    };
+    const FIXED = 'corretto l\'esito dell\'appuntamento';
+
+    // Il lead era Cliente (o Perso) per questo appuntamento e non lo è più: torna aperto.
+    const undoClient = l.stato === 'Cliente' && (prevStage === 'chiuso' || prevStage === 'contratto_firmato') && !apptsOf(l).some(isClosedAppt);
     const undoLost = l.stato === 'Perso' && LOST.includes(prevStage) && !LOST.includes(st) && !isClosedAppt(apt)
       && !apptsOf(l).some(x => x.id !== apt.id && x.dealStage && x.dealStage !== 'spostato' && String(x.scheduledAt) > String(apt.scheduledAt));
     if (undoClient || undoLost) {
-      const to = LOST.includes(st) ? 'Perso'
-        : (prevCopy && prevCopy.stato === 'Follow-up') ? 'Follow-up'
-        : (svoltiCount(l) ? 'Trattativa' : 'Nuovo');
-      if (to !== l.stato) addHistory(l, { k: 'stato', t: 'Stato: ' + STATO_LABEL[to], s: 'corretto l\'esito dell\'appuntamento' });
-      l.stato = to;
+      setStato(LOST.includes(st) ? 'Perso'
+        : !WRONG_STAGES.includes(st) && copy && copy.stato === 'Follow-up' ? 'Follow-up'
+        : svoltiCount(l) ? 'Trattativa' : 'Nuovo', FIXED);
     }
-    if (st === 'chiuso' || st === 'contratto_firmato') { if (l.stato !== 'Cliente') addHistory(l, { k: 'stato', t: 'Stato: Cliente', s: 'dallo stato dell\'appuntamento' }); l.stato = 'Cliente'; l.next = null; }
-    else if (st === 'perso' || st === 'non_in_target') { if (isOpen(l)) { addHistory(l, { k: 'stato', t: 'Stato: Perso', s: 'dallo stato dell\'appuntamento' }); l.stato = 'Perso'; l.next = null; } }
+
+    if (isClosedAppt(apt)) setStato('Cliente', 'dallo stato dell\'appuntamento');
+    else if (LOST.includes(st)) { if (isOpen(l)) setStato('Perso', 'dallo stato dell\'appuntamento'); }
     else if (st === 'trattativa') { if (l.stato === 'Nuovo') l.stato = 'Trattativa'; }
-    else if (st === 'no_show' || st === 'annullato') startRecovery(l, apt);
-    if (!isOpen(l) && st !== 'no_show' && st !== 'annullato') closeRecovery(l);
-    if (isWrong) markPrevNextAfter(l, apt);
-    else if (l.prevNext && l.prevNext.apptId === apt.id) {
-      // Esito corretto: se il lead è di nuovo aperto torna la prossima azione di prima. La copia
-      // si usa una volta sola (anche quando non serve: il lead è stato toccato o resta chiuso).
-      if (prevCopy && isOpen(l)) {
-        // Lead Perso o Freddo riaperto da un No show / Annullato messo per errore (Simone, 24/10:
-        // "deve tornare com'era"): torna Perso o Freddo, senza prossima azione.
-        if ((prevStage === 'no_show' || prevStage === 'annullato') && (prevCopy.stato === 'Perso' || prevCopy.stato === 'Freddo')) {
-          addHistory(l, { k: 'stato', t: 'Stato: ' + STATO_LABEL[prevCopy.stato], s: 'corretto l\'esito dell\'appuntamento' });
-          l.stato = prevCopy.stato; l.next = null;
-          l.fuNoAnswer = prevCopy.fuNoAnswer || 0; l.wasFollowUp = !!prevCopy.wasFollowUp;
-          closeRecovery(l);
-        } else restorePrevNext(l, prevCopy);
-      }
-      delete l.prevNext;
-    }
-    // No show corretto (es. in "Presentato · trattativa") dalla tendina (Simone, 19/10): se non
-    // resta nessun no show da recuperare, "🔁 Recupero no show" diventa "📞 Chiamata" con la
-    // stessa data e ora (la nota automatica del recupero non vale più e si toglie).
-    if (st !== 'no_show' && st !== 'annullato' && isOpen(l) && l.next && l.next.type === 'recupero' && !recoveryEntryFor(l)) {
-      // CORREZIONE (Simone, 19/10: "se lo tolgo deve tornare com'era"): No show rimesso su
-      // "— Da impostare —" = l'appuntamento è di nuovo da esitare (o ancora da fare), quindi
-      // il prossimo passo è lui, come prima del no show: niente "📞 Chiamata" in più per oggi.
-      if (!st && pendingAppt(l)) l.next = null;
-      else {
-        l.next = Object.assign({}, l.next, { type: 'chiamata' });
-        if (/richiamare per fissare di nuovo$/i.test(l.next.note || '')) l.next.note = '';
-      }
+    else if (MISSED.includes(st)) { if (l.stato === 'Perso' || l.stato === 'Freddo') setStato('Nuovo', 'riaperto dopo il no show'); }
+    // Riaperto da un No show / Annullato messo per errore: torna Perso o Freddo (Simone, 24/10).
+    // Spostato no: ha un appuntamento nuovo.
+    if (!WRONG_STAGES.includes(st) && st !== 'spostato' && MISSED.includes(prevStage) && copy && isOpen(l) && (copy.stato === 'Perso' || copy.stato === 'Freddo')) setStato(copy.stato, FIXED);
+
+    if (!isOpen(l) && !MISSED.includes(st)) closeRecovery(l);
+    if (WRONG_STAGES.includes(st)) {
+      if (before) { l.prevStato = { apptId: apt.id, stato: before, after: l.stato }; delete l.prevNext; }
+    } else {
+      if (l.prevStato && l.prevStato.apptId === apt.id) delete l.prevStato;
+      if (l.prevNext && l.prevNext.apptId === apt.id) delete l.prevNext;
     }
     persist();
   }
@@ -410,8 +296,6 @@ const LeadCRM = (function () {
   /* ===================== Pezzi di interfaccia ===================== */
   function stPill(s) { return `<span class="stpill st-${s}">${STATO_LABEL[s] || esc(s)}</span>`; }
   const nOrd = n => n + '°';
-  const actDef = n => AZIONI[n && n.type] || AZIONI.chiamata;
-  const actLabel = n => actDef(n).i + ' ' + actDef(n).l;
   const setterOf = a => { const l = leadById(a.leadId); return (l && l.setter) || parseApptName(a.clientName).setter || ''; };
   const leadName = l => esc(l.name || '(senza nome)');
   const centroTxt = l => [l.centro, l.city].filter(Boolean).map(esc).join(' · ');
@@ -434,19 +318,14 @@ const LeadCRM = (function () {
   }
   function rerender() { closeModal(); renderRoute(); }
 
-  /* ===================== Task della Dashboard (riga 2c) =====================
-   * Da esitare, lead senza prossima azione, azioni in ritardo e di oggi: righe delle
-   * "Task da fare" della Dashboard. Qui ci sono solo i dati di
-   * ogni riga; la lista (ordine, stile, "Mostra tutte") la disegna app.js
-   * (renderDashboardTasks). Le cose promesse non compaiono più: i dati promises[]
-   * restano salvati. Gli appuntamenti di oggi non ancora svolti non sono task: quando
-   * passano l'ora diventano "da esitare". */
+  /* ===================== Task della Dashboard =====================
+   * Righe Venditore delle "Task da fare": solo gli appuntamenti da esitare. La lista (ordine,
+   * stile, "Mostra tutte") la disegna app.js (renderDashboardTasks). */
   function dashboardTaskItems() {
     if (!isOn()) return [];
     if (ensureLeads()) persist();
-    const t = TODAY(), out = [];
-    // Righe semplici (Simone, 24/10: T4): nome, cosa fare, quando, un tasto. Sposta e il
-    // resto stanno nella scheda del lead (clic sul nome).
+    const out = [];
+    // Righe semplici (Simone, 24/10): nome, cosa fare, quando, un tasto. Il resto è nella scheda.
     const who = l => `<button class="who" data-lead="${l.id}">${leadName(l)}</button>`;
     daEsitare().forEach(a => {
       const l = leadById(a.leadId);
@@ -477,7 +356,7 @@ const LeadCRM = (function () {
     openApptMenu(l, apptId, () => renderRoute());
   }
 
-  /** Nuovo appuntamento Venditore per un lead ("Appuntamento fissato per" nel Fatto, "+ Appuntamento"). */
+  /** Nuovo appuntamento Venditore per un lead. */
   function createApptForLead(l, when) {
     const apt = newAppointment('venditore');
     apt.clientName = l.name + (l.setter ? ' - ' + l.setter : '');
@@ -676,33 +555,27 @@ const LeadCRM = (function () {
   /* ---------- "+ Appuntamento" dalla scheda lead (restyling 5.6) ----------
    * Crea un appuntamento Venditore del lead. Dalla scheda (o dal ⋯): Nuovo → In trattativa.
    * Da "+ Nuovo lead" il lead resta Nuovo (è il suo primo appuntamento). Su un lead Perso
-   * o Freddo (anche da "+ Nuovo lead" con lo stesso nome) torna In trattativa. La prossima azione
-   * diventa quell'appuntamento (l.next si svuota: la scheda e la lista mostrano
-   * "📅 N° appuntamento"); un recupero no show aperto si chiude come risolto. */
+   * o Freddo (anche da "+ Nuovo lead" con lo stesso nome) torna In trattativa. Un recupero no
+   * show aperto si chiude come risolto. */
   function addApptToLead(l, when, note) {
     const apt = createApptForLead(l, when);
     if (note) addHistory(l, { k: 'nota', t: 'Nota sull\'appuntamento del ' + fmtShort(when), s: note });
-    l.next = null;
-    l.fuNoAnswer = 0; // appuntamento fissato: il conto dei 6 follow-up riparte (Simone, 24/10)
     closeRecovery(l, 'resolved', apt.id);
     reopenLeadForAppt(l);
     return apt;
   }
   /** Nuovo appuntamento su un lead Perso o Freddo (Simone, 18/10/2026): il lead torna
-   * "In trattativa", con una riga nello storico. Il conteggio dei follow-up senza risposta
-   * riparte da 0 (scelta prudente: con 6 già segnati, il primo "non risponde" dopo
-   * l'appuntamento lo rimanderebbe subito in Freddo). */
+   * "In trattativa", con una riga nello storico. */
   function reopenLeadForAppt(l) {
     if (l.stato !== 'Perso' && l.stato !== 'Freddo') return;
     addHistory(l, { k: 'stato', t: 'Stato: In trattativa', s: 'riaperto con un nuovo appuntamento (era ' + STATO_LABEL[l.stato] + ')' });
     l.stato = 'Trattativa';
-    l.fuNoAnswer = 0;
   }
   function openAddAppt(leadId) {
     const l = leadById(leadId); if (!l) return;
     modal(`
       <h3>Nuovo appuntamento · ${leadName(l)}</h3>
-      <p class="modal-sub">Diventa la prossima azione del lead${l.stato === 'Nuovo' || l.stato === 'Perso' || l.stato === 'Freddo' ? ', che passa a In trattativa' : ''}.</p>
+      ${l.stato === 'Nuovo' || l.stato === 'Perso' || l.stato === 'Freddo' ? '<p class="modal-sub">Il lead passa a In trattativa.</p>' : ''}
       <div class="mrow">
         <label><span class="mlabel">Giorno</span><input type="date" class="ld-input" id="naDate" value="${workDay(1)}"></label>
         <label><span class="mlabel">Ora</span><input type="time" class="ld-input" id="naTime" value=""></label>
@@ -826,24 +699,10 @@ const LeadCRM = (function () {
     });
     document.getElementById('leadStato').addEventListener('change', e => {
       const v = e.target.value;
-      // Prossima azione di prima anche qui (Simone, 19/10): aperto → Cliente / Perso / Freddo
-      // a mano salva la copia; rimesso aperto, la prossima azione torna (se nessuno l'ha toccata).
-      const wasOpen = isOpen(l);
-      const copy = !wasOpen && APERTI.includes(v) ? prevNextFor(l, STATO_A_MANO) : null;
-      if (wasOpen && !APERTI.includes(v)) savePrevNext(l, STATO_A_MANO);
       addHistory(l, { k: 'stato', t: 'Stato: ' + STATO_LABEL[v], s: 'cambiato a mano' });
-      if (v === 'Follow-up' && l.stato !== 'Follow-up') { l.wasFollowUp = true; l.fuNoAnswer = 0; }
-      l.stato = v; if (!APERTI.includes(v)) { l.next = null; closeRecovery(l); }
-      if (wasOpen && !APERTI.includes(v)) markPrevNextAfter(l, STATO_A_MANO);
-      else if (APERTI.includes(v) && l.prevNext && l.prevNext.apptId === STATO_A_MANO.id) {
-        if (copy) {
-          // Contatori di prima solo se torna lo stesso stato (Follow-up scelto ora riparte da 0).
-          restorePrevNext(l, copy, v !== copy.stato);
-          // Il round è stato chiuso con il cambio a mano: il recupero torna una Chiamata.
-          if (l.next && l.next.type === 'recupero' && !recoveryEntryFor(l)) l.next = Object.assign({}, l.next, { type: 'chiamata' });
-        }
-        delete l.prevNext;
-      }
+      if (v === 'Follow-up') l.wasFollowUp = true;
+      l.stato = v;
+      if (!isOpen(l)) closeRecovery(l);
       persist(); renderLead(id);
     });
     document.getElementById('leadDelete').addEventListener('click', () => openDeleteLead(l.id));
@@ -902,30 +761,33 @@ const LeadCRM = (function () {
       <div class="modal-actions ld-menu-actions">
         <button class="btn-danger-ghost" data-appt-del="${a.id}">Elimina</button>
         ${isClosedAppt(a) ? `<button class="btn-ghost" data-appt-pay="${a.id}">€ Pagamenti</button>` : ''}
-        <button class="btn-primary" id="apMenuClose">Chiudi</button>
+        <button class="btn-primary" id="apMenuClose" data-dismiss>Chiudi</button>
       </div>
     `, box => {
-      box.querySelector('#apMenuClose').addEventListener('click', closeModal);
-      wireApptControls(l, box, onDone);
+      const when = a.scheduledAt;
+      const again = wireApptControls(l, box, onDone);
+      box.querySelector('#apMenuClose').addEventListener('click', () => { if (a.scheduledAt !== when) again(); else closeModal(); });
     });
   }
-  /** Comandi di un appuntamento (dentro il ⋯): stesse regole della vecchia riga. */
+  /** Comandi di un appuntamento (dentro il ⋯). Restituisce la funzione che chiude e ridisegna. */
   function wireApptControls(l, root, onDone) {
     const again = () => { closeModal(); if (onDone) { onDone(); return; } if (leadById(l.id)) renderLead(l.id); else { location.hash = '#/venditore-lead'; renderRoute(); } };
     const find = id => db.appointments.find(a => a.id === id);
-    root.querySelectorAll('[data-appt-when]').forEach(inp => inp.addEventListener('change', () => {
-      const a = find(inp.dataset.apptWhen); if (!a || !inp.value) return;
+    root.querySelectorAll('[data-appt-when]').forEach(inp => wireDateInput(inp, () => {
+      const a = find(inp.dataset.apptWhen); if (!a) return;
       // presentedAt segue la data se era uguale (statistiche e commissioni sul giorno giusto).
       if (a.presentedAt && a.presentedAt === a.scheduledAt) a.presentedAt = inp.value;
       a.scheduledAt = inp.value;
-      persist(); again();
+      persist();
     }));
     root.querySelectorAll('[data-appt-stage]').forEach(sel => sel.addEventListener('change', () => {
       const a = find(sel.dataset.apptStage); if (!a) return;
       const v = sel.value;
       if (v === 'spostato') {
         if (a.dealStage === 'spostato') return;
-        openRescheduleModal(a.id, again);
+        const before = a.dealStage || null;
+        // Era Perso o Chiuso per errore: il lead torna aperto come con ogni altra correzione.
+        openRescheduleModal(a.id, () => { onDealStageChanged(a, before); again(); });
         sel.value = a.dealStage || ''; // finché non si salva resta com'era
         return;
       }
@@ -962,6 +824,7 @@ const LeadCRM = (function () {
         persist(); again();
       }, { confirmLabel: 'Elimina' });
     }));
+    return again;
   }
 
   /** Storico: appuntamenti (calcolati dai dati, sempre aggiornati) + azioni, stati, soldi. */
@@ -984,7 +847,7 @@ const LeadCRM = (function () {
       return { d: a.scheduledAt, k: 'appt', t, s: [setter ? 'Setter ' + setter : '', notes.join(' · ')].filter(Boolean).join(' · ') };
     });
     const all = aps.concat(l.history || []).filter(e => e.d).sort((a, b) => String(b.d).localeCompare(String(a.d)));
-    return `<div class="tl">${all.map(e => `<div class="ev"><span class="dt">${fmtShort(String(e.d).slice(0, 10))}${String(e.d).length > 10 ? '<br>' + String(e.d).slice(11, 16) : ''}</span><span class="mk"><i class="k-${e.k === 'late' ? 'late' : e.k}"></i></span><div class="tx"><b>${esc(e.t)}</b>${e.s ? `<span class="s">${esc(e.s)}</span>` : ''}</div></div>`).join('') || '<p class="text-dim">Ancora niente.</p>'}</div>`;
+    return `<div class="tl">${all.map(e => `<div class="ev"><span class="dt">${fmtShort(String(e.d).slice(0, 10))}${String(e.d).length > 10 ? '<br>' + String(e.d).slice(11, 16) : ''}</span><span class="mk"><i class="k-${e.k}"></i></span><div class="tx"><b>${esc(e.t)}</b>${e.s ? `<span class="s">${esc(e.s)}</span>` : ''}</div></div>`).join('') || '<p class="text-dim">Ancora niente.</p>'}</div>`;
   }
 
   /* ===================== Pagamenti (sui campi dell'appuntamento chiuso) ===================== */
@@ -1003,7 +866,7 @@ const LeadCRM = (function () {
   function payHtml(l) {
     const a = payAppt(l);
     const closedAll = apptsOf(l).filter(isClosedAppt);
-    if (!a) return `<p class="text-dim ld-p">Nessun appuntamento chiuso. Incassato e rate si segnano quando il lead chiude (Com'è finita? → Sì).</p>`;
+    if (!a) return `<p class="text-dim ld-p">Nessun appuntamento chiuso. Incassato e rate si segnano quando il lead chiude (esito Chiuso o Contratto firmato, dal ⋯ dell'appuntamento).</p>`;
     const c = payCalc(a); const rate = a.installments || [];
     return `
       ${closedAll.length > 1 ? `<label class="pay-which"><span class="mlabel">Appuntamento chiuso</span><select class="ld-input ld-small" id="payApptSel">${closedAll.map(x => `<option value="${x.id}" ${x.id === a.id ? 'selected' : ''}>${fmtDT(x.scheduledAt)} · ${x.dealStage === 'contratto_firmato' ? 'Contratto firmato' : 'Chiuso'}</option>`).join('')}</select></label>` : ''}
@@ -1057,8 +920,7 @@ const LeadCRM = (function () {
   }
 
   /* ===================== Numeri nuovi (in Venditore → Statistiche) ===================== */
-  /** Numeri dei lead nel periodo (show rate 2° appuntamento, chiuse in follow-up,
-   * follow-up in tempo/in ritardo). Dal 16/10 li mostra la Dashboard sotto Obiettivi Venditore. */
+  /** Show rate dal 2° appuntamento in poi e clienti passati da Follow-up, nel periodo. */
   function newStatsValues(range) {
     if (ensureLeads()) persist();
     const inR = v => !range || (v && inRange(v, range));
@@ -1100,12 +962,12 @@ const LeadCRM = (function () {
     addHistory(l, { k: 'soldi', t: 'Rata pagata ' + euro(r.amount), s: '' });
   }
 
-  /** Per il report Appuntamenti Venditore: prossima azione e ultima nota del lead. */
+  /** Per il report Appuntamenti Venditore: se il lead è nel Round Recupero e la sua ultima nota. */
   function reportInfo(a) {
     const l = a.leadId && leadById(a.leadId); if (!l) return {};
     const notes = (l.history || []).filter(h => h.k === 'nota' && h.s);
     return {
-      next: l.next ? actDef(l.next).l + ' · ' + fmtShort(l.next.date) + (l.next.time ? ' ' + l.next.time : '') : '',
+      inRound: inRecoveryRound(l),
       lastNote: notes.length ? notes[notes.length - 1].s : ''
     };
   }
@@ -1113,7 +975,7 @@ const LeadCRM = (function () {
   /* ===================== 👤 Account: interruttore Parte Venditore ===================== */
   function accountToggleHtml() {
     const on = isOn();
-    return `<div class="setrow"><div><b>Parte Venditore</b><p>Voce Venditore, azioni dei lead nelle Task della Dashboard.</p></div><button type="button" class="tog ${on ? '' : 'off'}" id="togVenditore" aria-pressed="${on}" aria-label="Parte Venditore"></button></div>
+    return `<div class="setrow"><div><b>Parte Venditore</b><p>Voce Venditore, appuntamenti da esitare nelle Task della Dashboard.</p></div><button type="button" class="tog ${on ? '' : 'off'}" id="togVenditore" aria-pressed="${on}" aria-label="Parte Venditore"></button></div>
       <p class="mhint">Ogni utente ha il suo interruttore. Spegnere nasconde e basta: i dati restano.</p>`;
   }
   function wireAccountToggle() {
@@ -1131,7 +993,7 @@ const LeadCRM = (function () {
   }
 
   return {
-    isOn, applyNav, ensureLeads, dashboardTaskItems, renderLeadList, renderLead, renderNewStatsSection, newStatsValues,
+    isOn, applyNav, dashboardTaskItems, renderLeadList, renderLead, renderNewStatsSection,
     wireRowButtons, accountToggleHtml, wireAccountToggle,
     parseApptName, onRecoveryOutcome, addApptFromRecovery, reportInfo, onInstallmentPaid
   };

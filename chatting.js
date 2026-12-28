@@ -6,8 +6,8 @@
  *   o si usa la tendina). Il browser si ricorda la vista scelta.
  * - Passi: vedi STAGES. L'id è salvato nei dati e non si cambia mai; l'etichetta si può ritoccare.
  * - Follow-up: entrando in Attesa risposta, Follow-up 1, 2 o 3 parte un conto di 48 ore ESATTE
- *   (l.stageAt). Se scade di domenica slitta a lunedì alle 10:00. Alla scadenza il lead diventa rosso in pipeline, sale il numero nella barra laterale e arriva la
- *   notifica, nella stessa pila dei Da richiamare. Cambiando passo il conto riparte.
+ *   (l.stageAt). Se scade di domenica slitta a lunedì alle 10:00. Alla scadenza il lead diventa
+ *   rosso in pipeline, sale il numero nella barra laterale e arriva la notifica, nella stessa pila dei Da richiamare. Cambiando passo il conto riparte.
  * - Scartato = lead morto: nessun conto, nessuna notifica.
  * - Appuntamento Fissato NON è un appuntamento vero, è la chiamata di setting: chiede giorno e ora
  *   e crea un "Da richiamare" (cb.chattingLeadId). Da lì si preme Chiama e si mettono gli esiti

@@ -20,17 +20,19 @@
  *   chiudendo la pagina le modifiche non ancora inviate partono alla riapertura.
  * - Spia in alto: "Salvato" / "Salvataggio…" / "In attesa di rete".
  * - Due dispositivi (CORREZIONE 18/10, bug 1): la riga "stato" porta dentro i dati
- *   un numero di versione `_rev`, nuovo a ogni scrittura. Prima di ogni invio il
- *   tool controlla che online ci sia ancora la versione che conosce; se no (ha
- *   salvato un altro dispositivo) riscarica tutto e UNISCE (`_reconcile`):
- *   liste per id (task, richiami, Round Recupero, pipeline...), con le cancellazioni
- *   di tutti e due i lati; appuntamenti, sessioni e lead: vince chi li ha cambiati,
- *   una riga cancellata altrove resta cancellata. La scrittura di "stato" è
- *   condizionata (PATCH ...&data->>_rev=eq.<versione>): se nel frattempo un altro
- *   ha salvato, non sovrascrive e riprova dopo aver unito.
- *   Non coperto: lo STESSO appuntamento (o sessione, lead, task, impostazione)
- *   cambiato su due dispositivi insieme: resta una sola versione (la più recente
- *   se ha una data, se no quella del dispositivo che salva).
+ *   un numero di versione `_rev`, nuovo a ogni invio, anche se cambia una riga sola.
+ *   Prima di ogni invio, e quando si torna sulla pagina (`refresh`), il tool controlla
+ *   che online ci sia ancora la versione che conosce; se no (ha salvato un altro
+ *   dispositivo) riscarica tutto e UNISCE (`_reconcile`): liste per id (task, richiami,
+ *   Round Recupero, pipeline...), con le cancellazioni di tutti e due i lati;
+ *   appuntamenti, sessioni e lead campo per campo; una riga cancellata altrove resta
+ *   cancellata. `_rev` si scrive DOPO le righe, con una PATCH condizionata
+ *   (data->>_rev=eq.<versione>): se nel frattempo un altro ha salvato, prima unisce.
+ *   Non coperto: lo STESSO campo di una riga, o la stessa task / richiamo /
+ *   impostazione, cambiati su due dispositivi: resta una sola versione (la più recente
+ *   se ha una data, se no quella del dispositivo che salva). Senza la copia in memoria
+ *   della riga di partenza (pagina riaperta con modifiche non inviate) vale così anche
+ *   per la riga intera.
  *
  * Date: nel tool restano nei formati di sempre. Solo qui, al confine col
  * database, gli orari "locali" senza fuso (scheduledAt, presentedAt, es.
@@ -268,15 +270,23 @@ function cloudStateBase(st) {
 }
 
 /** Il momento più recente scritto nella voce (campi che finiscono in "At"): serve a scegliere
- * la versione più nuova quando la stessa voce è cambiata su tutti e due i dispositivi. */
+ * la versione più nuova quando la stessa voce è cambiata su tutti e due i dispositivi.
+ * scheduledAt no: è il giorno del richiamo, non il momento della modifica. */
 function cloudLastTouched(x) {
   let max = 0;
   Object.keys(x || {}).forEach(k => {
-    if (!/At$/.test(k) || !x[k]) return;
+    if (!/At$/.test(k) || k === 'scheduledAt' || !x[k]) return;
     const t = new Date(x[k]).getTime();
     if (Number.isFinite(t) && t > max) max = t;
   });
   return max;
+}
+
+/** Mette il contenuto di `from` dentro l'oggetto `into`, che resta lo stesso: una finestra
+ * aperta continua a lavorare sull'oggetto che sta nel db. */
+function cloudAdopt(into, from) {
+  Object.keys(into).forEach(k => { if (!(k in from)) delete into[k]; });
+  return Object.assign(into, from);
 }
 
 /**
@@ -306,9 +316,8 @@ function cloudMergeList(lv, rv, base) {
     const b = base ? base[id] : undefined;
     const lCh = b === undefined || lh !== b;
     const rCh = b === undefined || rh !== b;
-    if (rCh && !lCh) out.push(r);
-    else if (lCh && !rCh) out.push(x);
-    else out.push(cloudLastTouched(r) > cloudLastTouched(x) ? r : x);
+    const takeRemote = rCh && (!lCh || cloudLastTouched(r) > cloudLastTouched(x));
+    out.push(takeRemote ? cloudAdopt(x, r) : x);
   });
   R.forEach(r => {
     const id = String(r.id);
@@ -348,15 +357,17 @@ function cloudMergeState(L, R, B) {
 
 /**
  * Unione di appuntamenti / sessioni / lead (una riga ciascuno). base = impronte (cloudHash)
- * delle righe com'erano online all'ultimo salvataggio.
- * - cambiata qui: vince quella di qui (sarà inviata);
+ * delle righe com'erano online all'ultimo salvataggio; rows = le stesse righe intere (JSON),
+ * se si hanno in memoria.
  * - non cambiata qui: prende quella online;
+ * - cambiata qui: si unisce campo per campo (sarà inviata); senza la riga di partenza
+ *   vince quella di qui;
  * - c'era e online non c'è più: cancellata altrove → sparisce anche qui (anche se qui era
  *   stata modificata: una riga cancellata non torna);
  * - nuova qui o nuova online: si tiene.
  * Aggiorna base per le righe prese da online / sparite.
  */
-function cloudMergeRows(lv, rv, base) {
+function cloudMergeRows(lv, rv, base, rows) {
   const L = Array.isArray(lv) ? lv : [], R = Array.isArray(rv) ? rv : [];
   const rMap = new Map(R.map(x => [x.id, x]));
   const lIds = new Set();
@@ -365,8 +376,11 @@ function cloudMergeRows(lv, rv, base) {
     lIds.add(x.id);
     const r = rMap.get(x.id);
     if (r) {
-      if (cloudHash(x) !== base[x.id]) out.push(x);
-      else { out.push(r); base[x.id] = cloudHash(r); }
+      const changedHere = cloudHash(x) !== base[x.id];
+      if (!changedHere) cloudMergeRow(x, r, x);
+      else if (rows[x.id]) cloudMergeRow(x, r, JSON.parse(rows[x.id]));
+      out.push(x);
+      if (!changedHere) base[x.id] = cloudHash(x);
     } else if (x.id in base) {
       delete base[x.id];
     } else {
@@ -379,6 +393,14 @@ function cloudMergeRows(lv, rv, base) {
     base[r.id] = cloudHash(r);
   });
   return out;
+}
+
+/** Unisce una riga dentro `x` (di qui) con `r` (online), partendo da `start` (com'era prima). */
+function cloudMergeRow(x, r, start) {
+  const base = cloudStateBase(start);
+  // Un campo che prima non c'era: "cambiato" solo da chi ora ce l'ha.
+  Object.keys(Object.assign({}, x, r)).forEach(k => { if (!(k in base)) base[k] = { h: cloudStableHash(undefined) }; });
+  cloudAdopt(x, cloudMergeState(x, r, base).merged);
 }
 
 function cloudNewRev() {
@@ -411,396 +433,415 @@ const CloudSync = {
   normalize: null,      // funzione che sistema i dati scaricati (mergeWithDefaults, da app.js)
   blocked: false,       // true se il tool è aperto in un'altra scheda: questa non salva più
   _pulledRev: null,     // versione (_rev) della riga "stato" letta all'ultimo pull
+  _checkOnline: false,  // true = al prossimo invio guarda online anche se qui non è cambiato niente
+  _rows: { a: {}, s: {}, l: {} }, // righe com'erano all'ultimo allineamento (JSON), solo in memoria
 
   /* --- Sessione di login --- */
 
   loadSession() {
     try {
-        const raw = localStorage.getItem(CLOUD_SESSION_KEY);
-        this.session = raw ? JSON.parse(raw) : null;
-      } catch (e) {
-        this.session = null;
-      }
-      return this.session;
-    },
+      const raw = localStorage.getItem(CLOUD_SESSION_KEY);
+      this.session = raw ? JSON.parse(raw) : null;
+    } catch (e) {
+      this.session = null;
+    }
+    return this.session;
+  },
 
-    _saveSession(s) {
-      this.session = s;
-      if (s) localStorage.setItem(CLOUD_SESSION_KEY, JSON.stringify(s));
-      else localStorage.removeItem(CLOUD_SESSION_KEY);
-    },
+  _saveSession(s) {
+    this.session = s;
+    if (s) localStorage.setItem(CLOUD_SESSION_KEY, JSON.stringify(s));
+    else localStorage.removeItem(CLOUD_SESSION_KEY);
+  },
 
-    _storeAuthResponse(json) {
-      this._saveSession({
-        access_token: json.access_token,
-        refresh_token: json.refresh_token,
-        expires_at: json.expires_at || (Math.floor(Date.now() / 1000) + (json.expires_in || 3600)),
-        user: { id: json.user.id, email: json.user.email }
-      });
-    },
+  _storeAuthResponse(json) {
+    this._saveSession({
+      access_token: json.access_token,
+      refresh_token: json.refresh_token,
+      expires_at: json.expires_at || (Math.floor(Date.now() / 1000) + (json.expires_in || 3600)),
+      user: { id: json.user.id, email: json.user.email }
+    });
+  },
 
-    async _fetch(url, opts) {
+  async _fetch(url, opts) {
+    try {
+      return await fetch(url, opts);
+    } catch (e) {
+      throw new CloudError('Rete non disponibile', 0, true);
+    }
+  },
+
+  async signIn(email, password) {
+    const res = await this._fetch(`${SUPABASE_URL}/auth/v1/token?grant_type=password`, {
+      method: 'POST',
+      headers: { apikey: SUPABASE_ANON_KEY, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email, password })
+    });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok) throw new CloudError(json.error_description || json.msg || 'Login non riuscito', res.status);
+    this._storeAuthResponse(json);
+    return this.session.user;
+  },
+
+  async _refresh() {
+    if (!this.session || !this.session.refresh_token) throw new CloudError('Sessione scaduta', 401);
+    const res = await this._fetch(`${SUPABASE_URL}/auth/v1/token?grant_type=refresh_token`, {
+      method: 'POST',
+      headers: { apikey: SUPABASE_ANON_KEY, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ refresh_token: this.session.refresh_token })
+    });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      // Refresh token non più valido (es. password cambiata): serve un nuovo login.
+      if (res.status === 400 || res.status === 401) throw new CloudError('Sessione scaduta', 401);
+      throw new CloudError('Rinnovo sessione non riuscito', res.status);
+    }
+    this._storeAuthResponse(json);
+  },
+
+  async _token() {
+    if (!this.session) throw new CloudError('Non hai fatto login', 401);
+    if (this.session.expires_at - 60 < Date.now() / 1000) await this._refresh();
+    return this.session.access_token;
+  },
+
+  /** Esce solo da questo dispositivo (senza scope=local Supabase li fa uscire tutti). */
+  async signOut() {
+    const s = this.session;
+    this._saveSession(null);
+    if (s) {
       try {
-        return await fetch(url, opts);
-      } catch (e) {
-        throw new CloudError('Rete non disponibile', 0, true);
-      }
-    },
-
-    async signIn(email, password) {
-      const res = await this._fetch(`${SUPABASE_URL}/auth/v1/token?grant_type=password`, {
-        method: 'POST',
-        headers: { apikey: SUPABASE_ANON_KEY, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email, password })
-      });
-      const json = await res.json().catch(() => ({}));
-      if (!res.ok) throw new CloudError(json.error_description || json.msg || 'Login non riuscito', res.status);
-      this._storeAuthResponse(json);
-      return this.session.user;
-    },
-
-    async _refresh() {
-      if (!this.session || !this.session.refresh_token) throw new CloudError('Sessione scaduta', 401);
-      const res = await this._fetch(`${SUPABASE_URL}/auth/v1/token?grant_type=refresh_token`, {
-        method: 'POST',
-        headers: { apikey: SUPABASE_ANON_KEY, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ refresh_token: this.session.refresh_token })
-      });
-      const json = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        // Refresh token non più valido (es. password cambiata): serve un nuovo login.
-        if (res.status === 400 || res.status === 401) throw new CloudError('Sessione scaduta', 401);
-        throw new CloudError('Rinnovo sessione non riuscito', res.status);
-      }
-      this._storeAuthResponse(json);
-    },
-
-    async _token() {
-      if (!this.session) throw new CloudError('Non hai fatto login', 401);
-      if (this.session.expires_at - 60 < Date.now() / 1000) await this._refresh();
-      return this.session.access_token;
-    },
-
-    async signOut() {
-      const s = this.session;
-      this._saveSession(null);
-      if (s) {
-        try {
-          await fetch(`${SUPABASE_URL}/auth/v1/logout`, {
-            method: 'POST',
-            headers: { apikey: SUPABASE_ANON_KEY, Authorization: `Bearer ${s.access_token}` }
-          });
-        } catch (e) { /* senza rete il token scade da solo */ }
-      }
-    },
-
-    /** Chiamata REST con rinnovo automatico del token (una volta) se scaduto. */
-    async _rest(method, path, body, extraHeaders) {
-      for (let attempt = 0; attempt < 2; attempt++) {
-        const token = await this._token();
-        const res = await this._fetch(`${SUPABASE_URL}/rest/v1/${path}`, {
-          method,
-          headers: Object.assign({
-            apikey: SUPABASE_ANON_KEY,
-            Authorization: `Bearer ${token}`,
-            'Content-Type': 'application/json'
-          }, extraHeaders || {}),
-          body: body === undefined ? undefined : JSON.stringify(body)
+        await fetch(`${SUPABASE_URL}/auth/v1/logout?scope=local`, {
+          method: 'POST',
+          headers: { apikey: SUPABASE_ANON_KEY, Authorization: `Bearer ${s.access_token}` }
         });
-        if (res.status === 401 && attempt === 0) { await this._refresh(); continue; }
-        if (!res.ok) {
-          const txt = await res.text().catch(() => '');
-          throw new CloudError(`Errore database (${res.status}): ${txt.slice(0, 300)}`, res.status);
-        }
-        if (res.status === 204) return null;
-        const txt = await res.text();
-        return txt ? JSON.parse(txt) : null;
-      }
-    },
+      } catch (e) { /* senza rete il token scade da solo */ }
+    }
+  },
 
-    async _selectAll(table, order) {
-      const out = [];
-      const page = 500;
-      for (let from = 0; ; from += page) {
-        const rows = await this._rest('GET', `${table}?select=*&order=${order}`, undefined,
-          { Range: `${from}-${from + page - 1}`, 'Range-Unit': 'items' });
-        out.push(...(rows || []));
-        if (!rows || rows.length < page) return out;
-      }
-    },
-
-    async _upsert(table, rows, conflict) {
-      for (let i = 0; i < rows.length; i += CLOUD_BATCH) {
-        await this._rest('POST', `${table}?on_conflict=${conflict}`, rows.slice(i, i + CLOUD_BATCH),
-          { Prefer: 'resolution=merge-duplicates,return=minimal' });
-      }
-    },
-
-    async _deleteIds(table, ids) {
-      for (let i = 0; i < ids.length; i += CLOUD_BATCH) {
-        const list = ids.slice(i, i + CLOUD_BATCH).map(id => '"' + String(id).replace(/["\\]/g, '\\$&') + '"').join(',');
-        await this._rest('DELETE', `${table}?id=in.(${encodeURIComponent(list)})`, undefined, { Prefer: 'return=minimal' });
-      }
-    },
-
-    /* --- Dati --- */
-
-    _syncedKey() { return CLOUD_SYNCED_PREFIX + this.session.user.id; },
-
-    _loadSynced() {
-      try {
-        const raw = localStorage.getItem(this._syncedKey());
-        this.synced = raw ? JSON.parse(raw) : null;
-      } catch (e) {
-        this.synced = null;
-      }
-      // Fino al prossimo pull vale quello che si sapeva all'ultimo salvataggio.
-      this.leadTable = !!(this.synced && this.synced.leadTable);
-    },
-
-    _saveSynced() {
-      if (this.blocked) return; // scheda vecchia: le impronte giuste sono quelle della scheda nuova
-      if (this.synced) this.synced.leadTable = this.leadTable;
-      try { localStorage.setItem(this._syncedKey(), JSON.stringify(this.synced)); } catch (e) { /* non bloccante */ }
-    },
-
-    /** Scarica tutti i dati dell'utente. null se online non c'è ancora niente (primo login). */
-    async pull() {
-      const [stato, appts, sessions, leadRows] = await Promise.all([
-        this._rest('GET', 'stato?select=data'),
-        this._selectAll('appuntamenti', 'created_at.asc,id.asc'),
-        this._selectAll('sessioni', 'started_at.asc,id.asc'),
-        this._selectLeads()
-      ]);
-      this.leadTable = leadRows !== null;
-      this._leadsToMove = false;
-      this._pulledRev = null;
-      if (!stato || !stato.length) return null;
-      const st = Object.assign({}, stato[0].data || {});
-      this._pulledRev = typeof st._rev === 'string' ? st._rev : null;
-      delete st._rev;
-      const data = Object.assign(st, {
-        appointments: appts.map(rowToAppt),
-        sessions: sessions.map(rowToSession)
+  /** Chiamata REST con rinnovo automatico del token (una volta) se scaduto. */
+  async _rest(method, path, body, extraHeaders) {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const token = await this._token();
+      const res = await this._fetch(`${SUPABASE_URL}/rest/v1/${path}`, {
+        method,
+        headers: Object.assign({
+          apikey: SUPABASE_ANON_KEY,
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json'
+        }, extraHeaders || {}),
+        body: body === undefined ? undefined : JSON.stringify(body)
       });
-      if (this.leadTable) {
-        const fromState = Array.isArray(data.leads) ? data.leads : [];
-        if (leadRows.length || !fromState.length) data.leads = leadRows.map(r => r.data);
-        else this._leadsToMove = true; // tabella appena creata: i lead sono ancora in "stato"
+      if (res.status === 401 && attempt === 0) { await this._refresh(); continue; }
+      if (!res.ok) {
+        const txt = await res.text().catch(() => '');
+        throw new CloudError(`Errore database (${res.status}): ${txt.slice(0, 300)}`, res.status);
       }
-      return data;
-    },
+      if (res.status === 204) return null;
+      const txt = await res.text();
+      return txt ? JSON.parse(txt) : null;
+    }
+  },
 
-    /** Righe della tabella "lead", oppure null se la tabella non esiste ancora. */
-    async _selectLeads() {
+  async _selectAll(table, order) {
+    const out = [];
+    const page = 500;
+    for (let from = 0; ; from += page) {
+      const rows = await this._rest('GET', `${table}?select=*&order=${order}`, undefined,
+        { Range: `${from}-${from + page - 1}`, 'Range-Unit': 'items' });
+      out.push(...(rows || []));
+      if (!rows || rows.length < page) return out;
+    }
+  },
+
+  async _upsert(table, rows, conflict) {
+    for (let i = 0; i < rows.length; i += CLOUD_BATCH) {
+      await this._rest('POST', `${table}?on_conflict=${conflict}`, rows.slice(i, i + CLOUD_BATCH),
+        { Prefer: 'resolution=merge-duplicates,return=minimal' });
+    }
+  },
+
+  async _deleteIds(table, ids) {
+    for (let i = 0; i < ids.length; i += CLOUD_BATCH) {
+      const list = ids.slice(i, i + CLOUD_BATCH).map(id => '"' + String(id).replace(/["\\]/g, '\\$&') + '"').join(',');
+      await this._rest('DELETE', `${table}?id=in.(${encodeURIComponent(list)})`, undefined, { Prefer: 'return=minimal' });
+    }
+  },
+
+  /* --- Dati --- */
+
+  _syncedKey() { return CLOUD_SYNCED_PREFIX + this.session.user.id; },
+
+  _loadSynced() {
+    try {
+      const raw = localStorage.getItem(this._syncedKey());
+      this.synced = raw ? JSON.parse(raw) : null;
+    } catch (e) {
+      this.synced = null;
+    }
+    // Fino al prossimo pull vale quello che si sapeva all'ultimo salvataggio.
+    this.leadTable = !!(this.synced && this.synced.leadTable);
+  },
+
+  _saveSynced() {
+    if (this.blocked) return; // scheda vecchia: le impronte giuste sono quelle della scheda nuova
+    if (this.synced) this.synced.leadTable = this.leadTable;
+    try { localStorage.setItem(this._syncedKey(), JSON.stringify(this.synced)); } catch (e) { /* non bloccante */ }
+  },
+
+  /** Scarica tutti i dati dell'utente. null se online non c'è ancora niente (primo login). */
+  async pull() {
+    const [stato, appts, sessions, leadRows] = await Promise.all([
+      this._rest('GET', 'stato?select=data'),
+      this._selectAll('appuntamenti', 'created_at.asc,id.asc'),
+      this._selectAll('sessioni', 'started_at.asc,id.asc'),
+      this._selectLeads()
+    ]);
+    this.leadTable = leadRows !== null;
+    this._leadsToMove = false;
+    this._pulledRev = null;
+    if (!stato || !stato.length) return null;
+    const st = Object.assign({}, stato[0].data || {});
+    this._pulledRev = typeof st._rev === 'string' ? st._rev : null;
+    delete st._rev;
+    const data = Object.assign(st, {
+      appointments: appts.map(rowToAppt),
+      sessions: sessions.map(rowToSession)
+    });
+    if (this.leadTable) {
+      const fromState = Array.isArray(data.leads) ? data.leads : [];
+      if (leadRows.length || !fromState.length) data.leads = leadRows.map(r => r.data);
+      else this._leadsToMove = true; // tabella appena creata: i lead sono ancora in "stato"
+    }
+    return data;
+  },
+
+  /** Righe della tabella "lead", oppure null se la tabella non esiste ancora. */
+  async _selectLeads() {
+    try {
+      return await this._selectAll('lead', 'id.asc');
+    } catch (e) {
+      if (e.status === 404) return null;
+      throw e;
+    }
+  },
+
+  _rememberRows(kind, rows) {
+    (rows || []).forEach(x => { this._rows[kind][x.id] = JSON.stringify(x); });
+  },
+
+  /** Dopo un pull: la versione appena scaricata è quella salvata online. */
+  markSynced(data) {
+    this.synced = cloudFingerprints(data);
+    this._rememberRows('a', data.appointments);
+    this._rememberRows('s', data.sessions);
+    if (this.leadTable) this._rememberRows('l', data.leads);
+    // Versione della riga "stato" appena letta: il prossimo invio controlla che online sia ancora questa.
+    this.synced.rev = this._pulledRev;
+    this.synced.revKnown = true;
+    this.synced.stBase = cloudStateBase(dbToState(data));
+    // Lead ancora dentro "stato": li segniamo come "non salvati" nella tabella, così
+    // partono al prossimo invio, e "stato" viene riscritto senza di loro.
+    if (this._leadsToMove) { this.synced.l = {}; this.synced.st = null; this._leadsToMove = false; }
+    this._saveSynced();
+  },
+
+  /** true se nella copia locale ci sono modifiche non ancora inviate. */
+  hasPending(data) {
+    if (!this.synced || this.synced.revPending) return true;
+    const fp = cloudFingerprints(data);
+    if (fp.st !== this.synced.st) return true;
+    for (const k of ['a', 's', 'l']) {
+      const cur = fp[k], old = this.synced[k] || {};
+      if (Object.keys(cur).some(id => cur[id] !== old[id])) return true;
+      if (Object.keys(old).some(id => !(id in cur))) return true;
+    }
+    return false;
+  },
+
+  /** Da chiamare dopo ogni modifica: invia le righe cambiate dopo un piccolo ritardo. */
+  schedule() {
+    if (!this.session || this.blocked) return;
+    this._setStatus('saving');
+    clearTimeout(this._timer);
+    this._timer = setTimeout(() => this.flush(), CLOUD_DEBOUNCE_MS);
+  },
+
+  /** Tornando sulla pagina: se un altro dispositivo ha salvato, prende le sue modifiche,
+   * così non si lavora su dati vecchi. Al massimo una volta ogni 10 secondi. */
+  refresh() {
+    if (Date.now() - (this._lastRefresh || 0) < 10000) return;
+    this._lastRefresh = Date.now();
+    this._checkOnline = true;
+    this.flush();
+  },
+
+  /** Invia subito le righe cambiate. Restituisce true se online è tutto allineato. */
+  async flush() {
+    clearTimeout(this._timer);
+    // getData() è null finché i dati dell'utente non sono caricati: niente da inviare.
+    if (!this.session || this.blocked || !this.getData || !this.getData()) return false;
+    if (this._flushing) { this._again = true; return this._flushing; }
+    this._flushing = (async () => {
       try {
-        return await this._selectAll('lead', 'id.asc');
+        await this._pushChanges(this.getData());
+        clearTimeout(this._retryTimer);
+        return true;
       } catch (e) {
-        if (e.status === 404) return null;
-        throw e;
-      }
-    },
-
-    /** Dopo un pull: la versione appena scaricata è quella salvata online. */
-    markSynced(data) {
-      this.synced = cloudFingerprints(data);
-      // Versione della riga "stato" appena letta: il prossimo invio controlla che online sia ancora questa.
-      this.synced.rev = this._pulledRev;
-      this.synced.revKnown = true;
-      this.synced.stBase = cloudStateBase(dbToState(data));
-      // Lead ancora dentro "stato": li segniamo come "non salvati" nella tabella, così
-      // partono al prossimo invio, e "stato" viene riscritto senza di loro.
-      if (this._leadsToMove) { this.synced.l = {}; this.synced.st = null; this._leadsToMove = false; }
-      this._saveSynced();
-    },
-
-    /** true se nella copia locale ci sono modifiche non ancora inviate. */
-    hasPending(data) {
-      if (!this.synced) return true;
-      const fp = cloudFingerprints(data);
-      if (fp.st !== this.synced.st) return true;
-      for (const k of ['a', 's', 'l']) {
-        const cur = fp[k], old = this.synced[k] || {};
-        if (Object.keys(cur).some(id => cur[id] !== old[id])) return true;
-        if (Object.keys(old).some(id => !(id in cur))) return true;
-      }
-      return false;
-    },
-
-    /** Da chiamare dopo ogni modifica: invia le righe cambiate dopo un piccolo ritardo. */
-    schedule() {
-      if (!this.session || this.blocked) return;
-      this._setStatus('saving');
-      clearTimeout(this._timer);
-      this._timer = setTimeout(() => this.flush(), CLOUD_DEBOUNCE_MS);
-    },
-
-    /** Invia subito le righe cambiate. Restituisce true se online è tutto allineato. */
-    async flush() {
-      clearTimeout(this._timer);
-      // getData() è null finché i dati dell'utente non sono caricati: niente da inviare.
-      if (!this.session || this.blocked || !this.getData || !this.getData()) return false;
-      if (this._flushing) { this._again = true; return this._flushing; }
-      this._flushing = (async () => {
-        try {
-          await this._pushChanges(this.getData());
-          clearTimeout(this._retryTimer);
-          return true;
-        } catch (e) {
-          if (e.status === 401 && !e.offline) {
-            console.error('Sessione scaduta: serve un nuovo login', e);
-            this._setStatus('pending');
-            if (typeof onCloudSessionExpired === 'function') onCloudSessionExpired();
-            return false;
-          }
-          console.error('Salvataggio online non riuscito, riprovo', e);
+        if (e.status === 401 && !e.offline) {
+          console.error('Sessione scaduta: serve un nuovo login', e);
           this._setStatus('pending');
-          clearTimeout(this._retryTimer);
-          this._retryTimer = setTimeout(() => this.flush(), CLOUD_RETRY_MS);
+          if (typeof onCloudSessionExpired === 'function') onCloudSessionExpired();
           return false;
         }
-      })();
-      const ok = await this._flushing;
-      this._flushing = null;
-      if (this._again) { this._again = false; return this.flush(); }
-      if (ok) this._setStatus(this.hasPending(this.getData()) ? 'saving' : 'saved');
-      return ok;
-    },
+        console.error('Salvataggio online non riuscito, riprovo', e);
+        this._setStatus('pending');
+        clearTimeout(this._retryTimer);
+        this._retryTimer = setTimeout(() => this.flush(), CLOUD_RETRY_MS);
+        return false;
+      }
+    })();
+    const ok = await this._flushing;
+    this._flushing = null;
+    if (this._again) { this._again = false; return this.flush(); }
+    if (ok) this._setStatus(this.hasPending(this.getData()) ? 'saving' : 'saved');
+    return ok;
+  },
 
-    /** Cosa c'è da inviare rispetto all'ultima versione salvata online. */
-    _changes(data, old) {
-      const fp = cloudFingerprints(data);
-      const c = {
-        fp,
-        changedA: (data.appointments || []).filter(x => fp.a[x.id] !== old.a[x.id]),
-        changedS: (data.sessions || []).filter(x => fp.s[x.id] !== old.s[x.id]),
-        changedL: this.leadTable ? (data.leads || []).filter(x => fp.l[x.id] !== old.l[x.id]) : [],
-        deletedA: Object.keys(old.a).filter(id => !(id in fp.a)),
-        deletedS: Object.keys(old.s).filter(id => !(id in fp.s)),
-        deletedL: this.leadTable ? Object.keys(old.l).filter(id => !(id in fp.l)) : [],
-        stateChanged: fp.st !== old.st
-      };
-      c.deletes = c.deletedA.length + c.deletedS.length + c.deletedL.length;
-      c.any = c.changedA.length || c.changedS.length || c.changedL.length || c.deletes || c.stateChanged;
-      return c;
-    },
+  /** Cosa c'è da inviare rispetto all'ultima versione salvata online. */
+  _changes(data, old) {
+    const fp = cloudFingerprints(data);
+    const c = {
+      fp,
+      changedA: (data.appointments || []).filter(x => fp.a[x.id] !== old.a[x.id]),
+      changedS: (data.sessions || []).filter(x => fp.s[x.id] !== old.s[x.id]),
+      changedL: this.leadTable ? (data.leads || []).filter(x => fp.l[x.id] !== old.l[x.id]) : [],
+      deletedA: Object.keys(old.a).filter(id => !(id in fp.a)),
+      deletedS: Object.keys(old.s).filter(id => !(id in fp.s)),
+      deletedL: this.leadTable ? Object.keys(old.l).filter(id => !(id in fp.l)) : [],
+      stateChanged: fp.st !== old.st
+    };
+    c.deletes = c.deletedA.length + c.deletedS.length + c.deletedL.length;
+    c.rows = c.changedA.length + c.changedS.length + c.changedL.length + c.deletes;
+    c.any = c.rows || c.stateChanged || old.revPending;
+    return c;
+  },
 
-    /** Versione della riga "stato" online: { exists, rev }. Lettura leggera (solo _rev). */
-    async _onlineRev() {
-      const rows = await this._rest('GET', 'stato?select=rev:data->>_rev');
-      if (!Array.isArray(rows) || !rows.length) return { exists: false, rev: null };
-      return { exists: true, rev: typeof rows[0].rev === 'string' ? rows[0].rev : null };
-    },
+  /** Versione della riga "stato" online: { exists, rev }. Lettura leggera (solo _rev). */
+  async _onlineRev() {
+    const rows = await this._rest('GET', 'stato?select=rev:data->>_rev');
+    if (!Array.isArray(rows) || !rows.length) return { exists: false, rev: null };
+    return { exists: true, rev: typeof rows[0].rev === 'string' ? rows[0].rev : null };
+  },
 
-    /**
-     * Online è cambiato (un altro dispositivo ha salvato): riscarica tutto e unisce con
-     * i dati di qui, SENZA perdere né le modifiche di qui né quelle dell'altro.
-     * I dati uniti vanno nello stesso oggetto `data` (il db del tool), così le schermate
-     * aperte continuano a lavorare sugli stessi oggetti.
-     */
-    async _reconcile(data) {
-      const raw = await this.pull();
-      if (!raw) return false; // online non c'è niente: si scrive e basta
-      const remote = typeof this.normalize === 'function' ? this.normalize(raw) : raw;
+  /**
+   * Online è cambiato (un altro dispositivo ha salvato): riscarica tutto e unisce con
+   * i dati di qui, SENZA perdere né le modifiche di qui né quelle dell'altro.
+   * I dati uniti vanno nello stesso oggetto `data` (il db del tool), così le schermate
+   * aperte continuano a lavorare sugli stessi oggetti.
+   */
+  async _reconcile(data) {
+    const raw = await this.pull();
+    if (!raw) return false; // online non c'è niente: si scrive e basta
+    const remote = typeof this.normalize === 'function' ? this.normalize(raw) : raw;
+    const old = this.synced;
+    if (!old.l) old.l = {};
+    const hadChanges = !!this._changes(data, old).any;
+    // Copia di partenza per la prossima unione: prima che cloudMergeRows tocchi gli oggetti.
+    const remoteRows = { a: remote.appointments, s: remote.sessions, l: this.leadTable ? remote.leads : [] };
+    const snap = {};
+    Object.keys(remoteRows).forEach(k => { snap[k] = {}; remoteRows[k].forEach(x => { snap[k][x.id] = JSON.stringify(x); }); });
+    const out = {};
+    out.appointments = cloudMergeRows(data.appointments, remote.appointments, old.a, this._rows.a);
+    out.sessions = cloudMergeRows(data.sessions, remote.sessions, old.s, this._rows.s);
+    if (this.leadTable) out.leads = cloudMergeRows(data.leads, remote.leads, old.l, this._rows.l);
+    const { merged, unsafe } = cloudMergeState(dbToState(data), dbToState(remote), old.stBase || null);
+    Object.assign(merged, out);
+    Object.keys(data).forEach(k => { if (!(k in merged)) delete data[k]; });
+    Object.assign(data, merged);
+    // Online adesso c'è la versione appena letta: la prossima scrittura parte da lì.
+    old.rev = this._pulledRev;
+    old.revKnown = true;
+    old.stBase = cloudStateBase(dbToState(remote));
+    // "stato" si riscrive solo se l'unione lo ha reso diverso da quello online: se no due
+    // dispositivi continuerebbero ad avvisarsi a vicenda di niente.
+    const st = dbToState(data);
+    old.st = cloudStableHash(st) === cloudStableHash(dbToState(remote)) ? cloudHash(st) : null;
+    this._rows = snap;
+    if (this._leadsToMove) { old.l = {}; old.st = null; this._leadsToMove = false; }
+    this._saveSynced();
+    if (typeof this.onMerged === 'function') this.onMerged({ unsafe, hadChanges });
+    return true;
+  },
+
+  async _pushChanges(data) {
+    const uid = this.session.user.id;
+    // Le impronte si aggiornano passo per passo: se un invio fallisce a metà,
+    // quello già arrivato online non viene rimandato al prossimo tentativo.
+    if (!this.synced) this.synced = { a: {}, s: {}, l: {}, st: null };
+    for (let attempt = 0; ; attempt++) {
       const old = this.synced;
       if (!old.l) old.l = {};
-      const out = {};
-      out.appointments = cloudMergeRows(data.appointments, remote.appointments, old.a);
-      out.sessions = cloudMergeRows(data.sessions, remote.sessions, old.s);
-      if (this.leadTable) out.leads = cloudMergeRows(data.leads, remote.leads, old.l);
-      const { merged, unsafe } = cloudMergeState(dbToState(data), dbToState(remote), old.stBase || null);
-      Object.assign(merged, out);
-      Object.keys(data).forEach(k => { if (!(k in merged)) delete data[k]; });
-      Object.assign(data, merged);
-      // Online adesso c'è la versione appena letta: la prossima scrittura parte da lì.
-      old.rev = this._pulledRev;
-      old.revKnown = true;
-      old.stBase = cloudStateBase(dbToState(remote));
-      old.st = null; // riscrive "stato" (con le modifiche unite e una versione nuova)
-      if (this._leadsToMove) { old.l = {}; this._leadsToMove = false; }
-      this._saveSynced();
-      if (typeof this.onMerged === 'function') this.onMerged({ unsafe });
-      return true;
-    },
+      let c = this._changes(data, old);
+      const check = this._checkOnline;
+      this._checkOnline = false;
+      if (!c.any && !check) return;
 
-    async _pushChanges(data) {
-      const uid = this.session.user.id;
-      // Le impronte si aggiornano passo per passo: se un invio fallisce a metà,
-      // quello già arrivato online non viene rimandato al prossimo tentativo.
-      if (!this.synced) this.synced = { a: {}, s: {}, l: {}, st: null };
-      for (let attempt = 0; ; attempt++) {
-        const old = this.synced;
-        if (!old.l) old.l = {};
-        let c = this._changes(data, old);
-        if (!c.any) return;
-
-        // 1. Online c'è ancora la versione che conosciamo? Se no: unione prima di scrivere.
-        const online = await this._onlineRev();
-        if (online.exists && (!old.revKnown || online.rev !== old.rev)) {
-          await this._reconcile(data);
-          c = this._changes(data, old);
-          if (!c.any) return;
-        }
-
-        let conflict = false;
-        try {
-          // Ordine: prima i lead nuovi (se stanno passando da "stato" alla tabella non
-          // devono mai mancare in tutti e due i posti), poi stato, poi le altre righe.
-          if (c.changedL.length) {
-            await this._upsert('lead', c.changedL.map(x => ({ user_id: uid, id: x.id, data: x })), 'user_id,id');
-            c.changedL.forEach(x => { old.l[x.id] = c.fp.l[x.id]; });
-          }
-          // "stato" si riscrive anche quando si cancella qualcosa: la versione nuova
-          // avvisa gli altri dispositivi, che così non rimandano online la riga cancellata.
-          if (c.stateChanged || c.deletes || !old.revKnown) {
-            const st = dbToState(data);
-            const rev = cloudNewRev();
-            const body = Object.assign({}, st, { _rev: rev });
-            if (online.exists) {
-              const cond = old.rev ? 'data->>_rev=eq.' + encodeURIComponent(old.rev) : 'data->>_rev=is.null';
-              const rows = await this._rest('PATCH', `stato?user_id=eq.${encodeURIComponent(uid)}&${cond}&select=user_id`,
-                { data: body }, { Prefer: 'return=representation' });
-              // Nessuna riga aggiornata: un altro dispositivo ha salvato proprio adesso.
-              if (!Array.isArray(rows) || !rows.length) conflict = true;
-            } else {
-              await this._upsert('stato', [{ user_id: uid, data: body }], 'user_id');
-            }
-            if (!conflict) {
-              old.st = c.fp.st;
-              old.rev = rev;
-              old.revKnown = true;
-              old.stBase = cloudStateBase(st);
-            }
-          }
-          if (!conflict) {
-            if (c.changedA.length) {
-              await this._upsert('appuntamenti', c.changedA.map(x => apptToRow(x, uid)), 'user_id,id');
-              c.changedA.forEach(x => { old.a[x.id] = c.fp.a[x.id]; });
-            }
-            if (c.changedS.length) {
-              await this._upsert('sessioni', c.changedS.map(x => sessionToRow(x, uid)), 'user_id,id');
-              c.changedS.forEach(x => { old.s[x.id] = c.fp.s[x.id]; });
-            }
-            if (c.deletedA.length) {
-              await this._deleteIds('appuntamenti', c.deletedA);
-              c.deletedA.forEach(id => { delete old.a[id]; });
-            }
-            if (c.deletedS.length) {
-              await this._deleteIds('sessioni', c.deletedS);
-              c.deletedS.forEach(id => { delete old.s[id]; });
-            }
-            if (c.deletedL.length) {
-              await this._deleteIds('lead', c.deletedL);
-              c.deletedL.forEach(id => { delete old.l[id]; });
-            }
-          }
-        } finally {
-          this._saveSynced();
-        }
-        if (!conflict) return;
-        if (attempt >= 3) throw new CloudError('I dati online cambiano di continuo: riprovo tra poco', 409);
+      // 1. Online c'è ancora la versione che conosciamo? Se no: unione prima di scrivere.
+      const online = await this._onlineRev();
+      if (online.exists && (!old.revKnown || online.rev !== old.rev)) {
+        await this._reconcile(data);
+        c = this._changes(data, old);
       }
-    },
+      if (!c.any) return;
+
+      let conflict = false;
+      const writeState = async () => {
+        const st = dbToState(data);
+        const rev = cloudNewRev();
+        const body = Object.assign({}, st, { _rev: rev });
+        const fpSt = cloudHash(st), base = cloudStateBase(st);
+        if (online.exists) {
+          const cond = old.rev ? 'data->>_rev=eq.' + encodeURIComponent(old.rev) : 'data->>_rev=is.null';
+          const rows = await this._rest('PATCH', `stato?user_id=eq.${encodeURIComponent(uid)}&${cond}&select=user_id`,
+            { data: body }, { Prefer: 'return=representation' });
+          // Nessuna riga aggiornata: un altro dispositivo ha salvato proprio adesso.
+          if (!Array.isArray(rows) || !rows.length) { conflict = true; return; }
+        } else {
+          await this._upsert('stato', [{ user_id: uid, data: body }], 'user_id');
+        }
+        Object.assign(old, { st: fpSt, rev, revKnown: true, stBase: base });
+      };
+      const sendRows = async (table, kind, changed, deleted, toRow) => {
+        if (changed.length) {
+          await this._upsert(table, changed.map(toRow), 'user_id,id');
+          changed.forEach(x => { old[kind][x.id] = c.fp[kind][x.id]; });
+          this._rememberRows(kind, changed);
+        }
+        if (deleted.length) {
+          await this._deleteIds(table, deleted);
+          deleted.forEach(id => { delete old[kind][id]; });
+        }
+      };
+      try {
+        if (c.rows) { old.revPending = true; this._saveSynced(); } // resta vero finché "stato" non ha la versione nuova
+        // Primo salvataggio in assoluto: "stato" subito, è lui a dire che online ci sono dati.
+        if (!online.exists) await writeState();
+        // Prima le righe, poi "stato" con la versione nuova: chi la legge trova le righe già
+        // aggiornate. I lead per primi: se stanno passando da "stato" alla tabella non devono
+        // mai mancare in tutti e due i posti.
+        await sendRows('lead', 'l', c.changedL, c.deletedL, x => ({ user_id: uid, id: x.id, data: x }));
+        await sendRows('appuntamenti', 'a', c.changedA, c.deletedA, x => apptToRow(x, uid));
+        await sendRows('sessioni', 's', c.changedS, c.deletedS, x => sessionToRow(x, uid));
+        if (online.exists) await writeState();
+        if (!conflict) old.revPending = false;
+      } finally {
+        this._saveSynced();
+      }
+      if (!conflict) return;
+      if (attempt >= 3) throw new CloudError('I dati online cambiano di continuo: riprovo tra poco', 409);
+    }
+  },
 
   _setStatus(st) {
     this.status = st;
